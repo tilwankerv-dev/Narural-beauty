@@ -5,14 +5,14 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
-
+import shop from './routes/shop.js';
 const app = express();
 app.set('trust proxy', 1);
 app.use(helmet());
 app.use(cors({ origin: process.env.CLIENT_ORIGIN, credentials: true }));
 app.use(express.json());
 app.use(cookieParser());
-
+app.use('/api', shop);
 app.get('/health', (req, res) => res.json({ ok: true }));
 app.use('/api/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30 }), auth);
 app.use((err, req, res, next) => {
