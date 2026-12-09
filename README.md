@@ -1,6 +1,10 @@
 # ClaryNaturals
 
-ClaryNaturals is an early-stage storefront project. The current application code is an Express API with PostgreSQL-backed authentication.
+ClaryNaturals is an early-stage skincare and haircare storefront. The `client/` directory contains a responsive, static storefront prototype; `server/` contains an Express API with PostgreSQL-backed authentication.
+
+## Storefront preview
+
+Open `client/index.html` in a browser to preview the storefront. Product filters, sorting, and the shopping bag work in the browser; product data and imagery are illustrative demo content. Checkout, account sign-in, newsletter signup, and the backend product catalog are not connected yet.
 
 ## Server setup
 
@@ -30,6 +34,6 @@ Requirements: Node.js and PostgreSQL.
 
 The API listens on port `4000` by default. `GET /health` returns a basic health response. Set `CLIENT_ORIGIN` to the client app's origin when one is available. `server/db/schema.sql` remains a reference snapshot of the initial database schema; use the migration command to set up and update databases.
 
-## Current scope
+## API scope
 
-The API currently includes registration, login, logout, and current-user routes under `/api/auth`. The client app and product catalog routes have not been added yet. The seed records are demo content, not approved product listings.
+The API currently includes registration, login, logout, and current-user routes under `/api/auth`. Product catalog routes have not been added yet. The seed records are demo content, not approved product listings.
