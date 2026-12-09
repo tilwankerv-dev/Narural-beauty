@@ -1,0 +1,23 @@
+import 'dotenv/config';
+import rateLimit from 'express-rate-limit';
+import auth from './routes/auth.js';
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import cookieParser from 'cookie-parser';
+
+const app = express();
+app.set('trust proxy', 1);
+app.use(helmet());
+app.use(cors({ origin: process.env.CLIENT_ORIGIN, credentials: true }));
+app.use(express.json());
+app.use(cookieParser());
+
+app.get('/health', (req, res) => res.json({ ok: true }));
+app.use('/api/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30 }), auth);
+app.use((err, req, res, next) => {
+  console.error(err);
+  res.status(500).json({ error: 'Something went wrong' });
+});
+
+app.listen(process.env.PORT || 4000, () => console.log('API running on port 4000'));
