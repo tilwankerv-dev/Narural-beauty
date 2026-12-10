@@ -129,5 +129,114 @@ router.delete('/products/:id', async (req, res) => {
   if (!r.rowCount) return res.status(404).json({ error: 'Product not found' });
   res.json({ ok: true });
 });
+// ---------- Price rules ----------
+const ruleSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  type: z.enum(['percent', 'fixed']),
+  value: z.number().positive().max(1000000),
+  startsAt: z.string().datetime().nullable().optional(),
+  endsAt: z.string().datetime().nullable().optional(),
+  categoryId: z.number().int().nullable().optional(),
+  productIds: z.array(z.number().int()).max(500).default([]),
+  active: z.boolean().default(true)
+})
+  .refine((r) => r.type !== 'percent' || r.value <= 100, { message: 'Percent cannot be more than 100' })
+  .refine((r) => !r.startsAt || !r.endsAt || new Date(r.endsAt) > new Date(r.startsAt), {
+    message: 'The end date must be after the start date'
+  });
 
+// Saves a rule and the list of products it applies to, all or nothing
+async function saveRule(id, d) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    let rule;
+    if (id === null) {
+      ({ rows: [rule] } = await client.query(
+        `INSERT INTO price_rules (name, type, value, starts_at, ends_at, category_id, active)
+         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+        [d.name, d.type, d.value, d.startsAt ?? null, d.endsAt ?? null, d.categoryId ?? null, d.active]
+      ));
+    } else {
+      ({ rows: [rule] } = await client.query(
+        `UPDATE price_rules SET name=$2, type=$3, value=$4, starts_at=$5, ends_at=$6, category_id=$7, active=$8
+         WHERE id=$1 RETURNING *`,
+        [id, d.name, d.type, d.value, d.startsAt ?? null, d.endsAt ?? null, d.categoryId ?? null, d.active]
+      ));
+      if (!rule) {
+        await client.query('ROLLBACK');
+        return null;
+      }
+      await client.query('DELETE FROM price_rule_products WHERE rule_id = $1', [id]);
+    }
+    for (const pid of d.productIds) {
+      await client.query(
+        'INSERT INTO price_rule_products (rule_id, product_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+        [rule.id, pid]
+      );
+    }
+    await client.query('COMMIT');
+    return { ...rule, value: Number(rule.value), product_ids: d.productIds };
+  } catch (e) {
+    await client.query('ROLLBACK');
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+const ruleError = (e, res) => {
+  if (e.code === '23503') return res.status(400).json({ error: 'A selected product or category does not exist' });
+  throw e;
+};
+
+router.get('/price-rules', async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT r.*, COALESCE(array_agg(x.product_id) FILTER (WHERE x.product_id IS NOT NULL), '{}') AS product_ids
+     FROM price_rules r LEFT JOIN price_rule_products x ON x.rule_id = r.id
+     GROUP BY r.id ORDER BY r.id DESC`
+  );
+  res.json(rows.map((r) => ({ ...r, value: Number(r.value) })));
+});
+
+router.post('/price-rules', async (req, res) => {
+  const b = ruleSchema.safeParse(req.body);
+  if (!b.success) return res.status(400).json({ error: b.error.issues[0].message });
+  try {
+    res.json(await saveRule(null, b.data));
+  } catch (e) {
+    ruleError(e, res);
+  }
+});
+
+router.put('/price-rules/:id', async (req, res) => {
+  const id = idOf(req);
+  const b = ruleSchema.safeParse(req.body);
+  if (id === null || !b.success) return res.status(400).json({ error: b.success ? 'Invalid rule' : b.error.issues[0].message });
+  try {
+    const rule = await saveRule(id, b.data);
+    if (!rule) return res.status(404).json({ error: 'Price rule not found' });
+    res.json(rule);
+  } catch (e) {
+    ruleError(e, res);
+  }
+});
+
+// Switch a rule on or off
+router.patch('/price-rules/:id', async (req, res) => {
+  const id = idOf(req);
+  const b = z.object({ active: z.boolean() }).safeParse(req.body);
+  if (id === null || !b.success) return res.status(400).json({ error: 'Invalid request' });
+  const r = await pool.query('UPDATE price_rules SET active = $2 WHERE id = $1', [id, b.data.active]);
+  if (!r.rowCount) return res.status(404).json({ error: 'Price rule not found' });
+  res.json({ ok: true });
+});
+
+router.delete('/price-rules/:id', async (req, res) => {
+  const id = idOf(req);
+  if (id === null) return res.status(400).json({ error: 'Invalid rule' });
+  const r = await pool.query('DELETE FROM price_rules WHERE id = $1', [id]);
+  if (!r.rowCount) return res.status(404).json({ error: 'Price rule not found' });
+  res.json({ ok: true });
+});
 export default router;
