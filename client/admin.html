@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex" />
+  <meta name="theme-color" content="#f7f5ef" />
+  <title>Admin | Clary Naturals</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="admin.css" />
+</head>
+<body>
+  <header class="topbar"><a class="wordmark" href="index.html"><span class="mark">c</span> clary<span>naturals</span></a><span>Store administration</span><button id="logout" class="button button-light" hidden>Log out</button></header>
+  <main class="page">
+    <section id="login-screen" class="card narrow" hidden>
+      <p class="eyebrow">CLARY NATURALS</p><h1>Admin sign in</h1><p class="intro">Sign in with your administrator account to manage the store.</p>
+      <form id="login-form"><label>Email<input name="email" type="email" autocomplete="username" required /></label><label>Password<input name="password" type="password" autocomplete="current-password" required /></label><p class="message" id="login-message" aria-live="polite"></p><button class="button button-dark" type="submit">Sign in</button></form>
+    </section>
+    <section id="denied-screen" class="card narrow" hidden><p class="eyebrow">ACCESS</p><h1>This account is not an admin</h1><p class="intro">Sign out and use an administrator account to manage the store.</p></section>
+    <section id="loading-screen" class="card narrow" aria-live="polite">Checking your sign in…</section>
+    <section id="admin-screen" hidden>
+      <div class="page-heading"><div><p class="eyebrow">STORE MANAGEMENT</p><h1>Admin</h1></div><a class="store-link" href="index.html">View storefront ↗</a></div>
+      <nav class="tabs" aria-label="Admin sections"><button class="tab active" data-view="products">Products</button><button class="tab" data-view="categories">Categories</button></nav>
+      <p id="global-message" class="message" aria-live="polite"></p>
+      <section id="products-view" class="panel"><div class="section-heading"><div><h2>Products</h2><p>Prices are shown in Indian rupees.</p></div><button id="add-product" class="button button-dark">Add product</button></div>
+        <form id="product-form" class="card form-card" hidden novalidate><div class="section-heading"><h2 id="product-form-title">Add product</h2><button id="cancel-product" type="button" class="button button-light">Cancel</button></div>
+          <div class="form-grid"><label>Name<input name="name" maxlength="120" required /></label><label>Category<select name="categoryId"><option value="">No category</option></select></label><label>Description<textarea name="description" rows="3" maxlength="2000"></textarea></label><label>Ingredients<textarea name="ingredients" rows="3" maxlength="2000"></textarea></label><label>Price (₹)<input name="basePrice" type="number" min="0" max="1000000" step="0.01" required /></label><label>Stock<input name="stock" type="number" min="0" step="1" required /></label><label class="wide">Image URL (optional)<input name="imageUrl" type="url" placeholder="https://…" /></label><label class="check-label"><input name="active" type="checkbox" checked /> Active (visible in the shop)</label></div>
+          <p class="message" id="product-message" aria-live="polite"></p><button class="button button-dark" type="submit">Save product</button>
+        </form>
+        <div class="table-box"><table><thead><tr><th>Name</th><th>Category</th><th>Price</th><th>Stock</th><th>Status</th><th>Actions</th></tr></thead><tbody id="products-body"></tbody></table><p id="products-empty" class="empty" hidden>No products yet. Add your first product above.</p></div>
+      </section>
+      <section id="categories-view" class="panel" hidden><div class="section-heading"><div><h2>Categories</h2><p>Organise products into groups for your shop.</p></div><button id="add-category" class="button button-dark">Add category</button></div><form id="category-form" class="category-form" hidden><label id="category-label" for="category-name">Category name</label><input id="category-name" maxlength="60" required /><button class="button button-dark" type="submit">Save</button><button id="cancel-category" class="button button-light" type="button">Cancel</button></form><p id="category-message" class="message" aria-live="polite"></p><ul id="categories-list" class="category-list"></ul><p id="categories-empty" class="empty" hidden>No categories yet. Add one to get started.</p></section>
+    </section>
+  </main>
+  <script type="module" src="admin.js"></script>
+</body>
+</html>

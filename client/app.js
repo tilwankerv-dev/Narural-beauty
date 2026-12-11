@@ -4,8 +4,9 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({
 }[char]));
 const FALLBACK_IMAGE = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="800"><rect width="800" height="800" fill="#e9e4da"/></svg>');
 let products = [];
+let categories = [];
 let currentUser = null;
-let activeCategory = 'All';
+let activeCategory = 'all';
 let toastTimer;
 const cart = new Map();
 const grid = document.querySelector('#product-grid');
@@ -23,15 +24,18 @@ async function api(path, options = {}) {
 
 async function loadProducts() {
   try {
-    const [categories, items] = await Promise.all([api('/api/categories'), api('/api/products')]);
-    const names = new Map(categories.map(category => [category.id, category.name]));
+    const [categoryItems, items] = await Promise.all([api('/api/categories'), api('/api/products')]);
+    categories = categoryItems;
+    renderCategoryTabs();
+    const names = new Map(categories.map(category => [String(category.id), category.name]));
     products = items.map(product => ({
       id: product.id,
       slug: product.slug,
       name: product.name,
       description: product.description,
       ingredients: product.ingredients,
-      category: names.get(product.category_id) || '',
+      categoryId: String(product.category_id),
+      category: names.get(String(product.category_id)) || '',
       price: Number(product.price),
       stock: Number(product.stock),
       onSale: product.on_sale,
@@ -47,6 +51,25 @@ async function loadProducts() {
   renderProducts();
 }
 
+function renderCategoryTabs() {
+  const tabs = document.querySelector('.category-tabs');
+  tabs.replaceChildren();
+  const allButton = document.createElement('button');
+  allButton.type = 'button';
+  allButton.className = 'category-tab active';
+  allButton.dataset.category = 'all';
+  allButton.textContent = 'All products';
+  tabs.append(allButton);
+  categories.forEach(category => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'category-tab';
+    button.dataset.category = String(category.id);
+    button.textContent = category.name;
+    tabs.append(button);
+  });
+}
+
 function productCard(product) {
   return `<article class="product-card" data-product-slug="${esc(product.slug)}" tabindex="0" aria-label="View ${esc(product.name)}">
     <div class="product-image-wrap"><img class="product-image" src="${esc(product.image)}" alt="${esc(product.name)}" loading="lazy"><span class="badge">${esc(product.tag)}</span><button class="quick-add" data-add="${Number(product.id)}">Add to bag <span>＋</span></button></div>
@@ -55,11 +78,16 @@ function productCard(product) {
 }
 
 function renderProducts() {
-  const list = products.filter(product => activeCategory === 'All' || product.category === activeCategory);
+  const list = products.filter(product => activeCategory === 'all' || product.categoryId === activeCategory);
   const sort = document.querySelector('#sort-select').value;
   if (sort === 'price-low') list.sort((a, b) => a.price - b.price);
   if (sort === 'price-high') list.sort((a, b) => b.price - a.price);
   grid.innerHTML = list.map(productCard).join('');
+  if (!list.length && activeCategory !== 'all') {
+    const message = document.createElement('p');
+    message.textContent = 'No products in this category yet.';
+    grid.append(message);
+  }
 }
 
 async function openProduct(slug) {
@@ -176,14 +204,18 @@ document.querySelector('.cart-items').addEventListener('click', event => {
   if (next <= 0) cart.delete(id); else cart.set(id, next);
   updateCart();
 });
-document.querySelectorAll('.category-tab').forEach(button => button.addEventListener('click', () => {
+document.querySelector('.category-tabs').addEventListener('click', event => {
+  const button = event.target.closest('.category-tab');
+  if (!button) return;
   document.querySelector('.category-tab.active')?.classList.remove('active');
   button.classList.add('active'); activeCategory = button.dataset.category; renderProducts();
-}));
+});
 document.querySelectorAll('[data-category-link]').forEach(link => link.addEventListener('click', () => {
-  const category = link.dataset.categoryLink;
-  document.querySelectorAll('.category-tab').forEach(button => button.classList.toggle('active', button.dataset.category === category));
-  activeCategory = category; renderProducts(); document.querySelector('.main-nav').classList.remove('open');
+  const wanted = link.dataset.categoryLink.trim().toLocaleLowerCase();
+  const match = categories.find(category => String(category.name).trim().toLocaleLowerCase() === wanted);
+  activeCategory = match ? String(match.id) : 'all';
+  document.querySelectorAll('.category-tab').forEach(button => button.classList.toggle('active', button.dataset.category === activeCategory));
+  renderProducts(); document.querySelector('.main-nav').classList.remove('open');
 }));
 document.querySelector('#sort-select').addEventListener('change', renderProducts);
 document.querySelector('.cart-button').addEventListener('click', openCart);
@@ -196,8 +228,8 @@ document.querySelector('#newsletter-form').addEventListener('submit', event => {
 document.querySelector('.menu-toggle').addEventListener('click', () => document.querySelector('.main-nav').classList.toggle('open'));
 document.querySelector('.search-toggle').addEventListener('click', () => {
   const query = prompt('What are you looking for?'); if (!query) return;
-  activeCategory = 'All';
-  document.querySelectorAll('.category-tab').forEach(button => button.classList.toggle('active', button.dataset.category === 'All'));
+  activeCategory = 'all';
+  document.querySelectorAll('.category-tab').forEach(button => button.classList.toggle('active', button.dataset.category === 'all'));
   const matches = products.filter(product => `${product.name} ${product.category} ${product.tone}`.toLowerCase().includes(query.toLowerCase()));
   grid.innerHTML = matches.length ? matches.map(productCard).join('') : '<p>No products found. Try another search.</p>';
   document.querySelector('#shop').scrollIntoView({ behavior: 'smooth' });
