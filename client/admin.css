@@ -12,3 +12,5 @@
 .rules-table{min-width:900px}
 .rule-confirm{font-size:10px;color:#904b40;align-self:center}
 @media(max-width:600px){.tabs{gap:15px;overflow-x:auto}.tab{white-space:nowrap}.product-checklist{grid-column:auto}#rule-products{grid-template-columns:1fr}.rules-table{min-width:850px}}
+.orders-table{min-width:980px}.coupons-table{min-width:850px}.admin-tools{display:flex;align-items:end;gap:10px}.admin-tools label{font-size:10px;color:var(--muted)}.admin-tools select{min-width:145px;margin-top:5px}.admin-order-items{margin:0;padding-left:16px;min-width:150px}.admin-order-items li{margin:3px 0;font-size:10px}.order-status-select{min-width:110px;margin:0;padding:7px;height:34px;font-size:10px}.admin-tools .button{height:40px;white-space:nowrap}
+@media(max-width:600px){.orders-table{min-width:930px}.coupons-table{min-width:800px}.admin-tools{align-items:stretch;flex-wrap:wrap;width:100%}.section-heading:has(.admin-tools){flex-wrap:wrap}.admin-tools label{flex:1}.admin-tools select{min-width:0}}

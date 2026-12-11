@@ -10,6 +10,10 @@ let rules = [];
 let editingRule = null;
 let pendingRuleDelete = null;
 let selectedRuleProductIds = new Set();
+let orders = [];
+let coupons = [];
+let editingCoupon = null;
+let pendingCouponDelete = null;
 
 async function api(path, options = {}) {
   const response = await fetch(API + path, {
@@ -267,12 +271,112 @@ byId('rule-form').addEventListener('submit', async event => {
   finally { submit.disabled = false; }
 });
 
+const utcDateTime = value => value ? new Date(value).toISOString() : null;
+
+function renderOrders() {
+  const body = byId('orders-body'); body.replaceChildren();
+  const selectedStatus = byId('order-status').value;
+  const visible = orders.filter(order => !selectedStatus || order.status === selectedStatus);
+  byId('orders-empty').hidden = visible.length > 0;
+  for (const order of visible) {
+    const row = document.createElement('tr');
+    const orderCell = document.createElement('td'); orderCell.textContent = `#${order.id}`;
+    const dateCell = document.createElement('td'); dateCell.textContent = new Date(order.created_at).toLocaleString();
+    const customerCell = document.createElement('td'); customerCell.textContent = `${order.customer || 'Customer'}${order.email ? ` (${order.email})` : ''}`;
+    const itemsCell = document.createElement('td');
+    const itemList = document.createElement('ul'); itemList.className = 'admin-order-items';
+    for (const item of order.items || []) { const li = document.createElement('li'); li.textContent = `${item.name} × ${item.qty} at ${money.format(Number(item.unit_price))} each`; itemList.append(li); }
+    itemsCell.append(itemList);
+    const totalCell = document.createElement('td'); totalCell.textContent = money.format(Number(order.total));
+    const statusCell = document.createElement('td'); const badge = document.createElement('span'); badge.className = 'status'; badge.textContent = order.status; statusCell.append(badge);
+    const actionCell = document.createElement('td'); const select = document.createElement('select'); select.className = 'order-status-select'; select.setAttribute('aria-label', `Update order ${order.id} status`);
+    for (const value of ['pending', 'paid', 'shipped', 'delivered', 'cancelled']) { const option = document.createElement('option'); option.value = value; option.textContent = value; select.append(option); }
+    select.value = order.status;
+    select.addEventListener('change', async () => {
+      select.disabled = true;
+      try { await api(`/api/admin/orders/${order.id}`, { method: 'PATCH', body: JSON.stringify({ status: select.value }) }); await loadOrders(); showMessage(byId('orders-message'), 'Order status updated.'); }
+      catch (error) { showMessage(byId('orders-message'), error.message); select.value = order.status; }
+      finally { select.disabled = false; }
+    });
+    actionCell.append(select); row.append(orderCell, dateCell, customerCell, itemsCell, totalCell, statusCell, actionCell); body.append(row);
+  }
+}
+async function loadOrders() {
+  showMessage(byId('orders-message'), 'Loading orders…');
+  try { orders = await api('/api/admin/orders'); renderOrders(); showMessage(byId('orders-message')); }
+  catch (error) { orders = []; renderOrders(); showMessage(byId('orders-message'), error.message); }
+}
+
+function couponStatus(coupon) {
+  if (!coupon.active) return 'Off';
+  if (coupon.expires_at && new Date(coupon.expires_at).getTime() <= Date.now()) return 'Expired';
+  if (coupon.usage_limit && Number(coupon.used_count) >= Number(coupon.usage_limit)) return 'Used up';
+  return 'Active';
+}
+function renderCoupons() {
+  const body = byId('coupons-body'); body.replaceChildren();
+  byId('coupons-empty').hidden = coupons.length > 0;
+  for (const coupon of coupons) {
+    const row = document.createElement('tr');
+    const cells = [coupon.code, coupon.type === 'percent' ? `${Number(coupon.value)}% off` : `${money.format(Number(coupon.value))} off`, money.format(Number(coupon.min_order)), coupon.usage_limit ? `${Number(coupon.used_count)} / ${Number(coupon.usage_limit)}` : `${Number(coupon.used_count)} / unlimited`, coupon.expires_at ? new Date(coupon.expires_at).toLocaleString() : 'No expiry'];
+    cells.forEach(text => { const cell = document.createElement('td'); cell.textContent = text; row.append(cell); });
+    const statusCell = document.createElement('td'); const badge = document.createElement('span'); badge.className = `status${couponStatus(coupon) === 'Active' ? '' : ' hidden-status'}`; badge.textContent = couponStatus(coupon); statusCell.append(badge); row.append(statusCell);
+    const actionsCell = document.createElement('td'); const actions = document.createElement('div'); actions.className = 'row-actions';
+    actions.append(makeButton('Edit', 'small-button', () => openCouponForm(coupon)));
+    actions.append(makeButton(coupon.active ? 'Turn off' : 'Turn on', 'small-button', async () => {
+      try { await api(`/api/admin/coupons/${coupon.id}`, { method: 'PATCH', body: JSON.stringify({ active: !coupon.active }) }); await loadCoupons(); }
+      catch (error) { showMessage(byId('coupons-message'), error.message); }
+    }));
+    if (pendingCouponDelete === String(coupon.id)) {
+      const prompt = document.createElement('span'); prompt.className = 'rule-confirm'; prompt.textContent = `Delete ${coupon.code}?`;
+      actions.append(prompt, makeButton('Yes, delete', 'small-button danger', async () => {
+        try { await api(`/api/admin/coupons/${coupon.id}`, { method: 'DELETE' }); pendingCouponDelete = null; await loadCoupons(); }
+        catch (error) { showMessage(byId('coupons-message'), error.message); }
+      }), makeButton('Cancel', 'small-button', () => { pendingCouponDelete = null; renderCoupons(); }));
+    } else actions.append(makeButton('Delete', 'small-button danger', () => { pendingCouponDelete = String(coupon.id); renderCoupons(); }));
+    actionsCell.append(actions); row.append(actionsCell); body.append(row);
+  }
+}
+async function loadCoupons() { coupons = await api('/api/admin/coupons'); renderCoupons(); }
+function openCouponForm(coupon = null) {
+  editingCoupon = coupon; const form = byId('coupon-form'); form.reset();
+  byId('coupon-form-title').textContent = coupon ? 'Edit coupon' : 'Add coupon';
+  form.elements.code.value = coupon?.code ?? ''; form.elements.type.value = coupon?.type ?? 'percent';
+  form.elements.value.value = coupon?.value ?? ''; form.elements.min_order.value = coupon?.min_order ?? 0;
+  form.elements.usage_limit.value = coupon?.usage_limit ?? ''; form.elements.expires_at.value = localDateTime(coupon?.expires_at);
+  form.elements.active.checked = coupon ? Boolean(coupon.active) : true;
+  showMessage(byId('coupon-form-message')); form.hidden = false; form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+byId('add-coupon').addEventListener('click', () => openCouponForm());
+byId('cancel-coupon').addEventListener('click', () => { byId('coupon-form').hidden = true; editingCoupon = null; });
+byId('coupon-form').addEventListener('submit', async event => {
+  event.preventDefault(); const form = event.currentTarget;
+  const value = Number(form.elements.value.value); const minOrder = Number(form.elements.min_order.value);
+  const usageText = form.elements.usage_limit.value.trim(); const usageLimit = usageText ? Number(usageText) : null;
+  const type = form.elements.type.value;
+  if (!form.elements.code.value.trim() || !/^[A-Za-z0-9_-]{3,40}$/.test(form.elements.code.value.trim())) { showMessage(byId('coupon-form-message'), 'Use 3 to 40 letters, numbers, hyphens or underscores for the code.'); return; }
+  if (!Number.isFinite(value) || value <= 0 || value > 100000 || (type === 'percent' && value > 100) || Math.round(value * 100) !== value * 100) { showMessage(byId('coupon-form-message'), type === 'percent' ? 'Enter a percent from 0.01 to 100, with at most 2 decimals.' : 'Enter a rupee amount above 0 and no more than 100000, with at most 2 decimals.'); return; }
+  if (!Number.isFinite(minOrder) || minOrder < 0 || Math.round(minOrder * 100) !== minOrder * 100) { showMessage(byId('coupon-form-message'), 'Minimum order must be zero or more, with at most 2 decimals.'); return; }
+  if (usageLimit !== null && (!Number.isInteger(usageLimit) || usageLimit < 1)) { showMessage(byId('coupon-form-message'), 'Usage limit must be a whole number above 0.'); return; }
+  const payload = { code: form.elements.code.value.trim().toUpperCase(), type, value, min_order: minOrder, usage_limit: usageLimit, expires_at: utcDateTime(form.elements.expires_at.value), active: form.elements.active.checked };
+  const submit = form.querySelector('[type="submit"]'); submit.disabled = true;
+  try { await api(`/api/admin/coupons${editingCoupon ? `/${editingCoupon.id}` : ''}`, { method: editingCoupon ? 'PUT' : 'POST', body: JSON.stringify(payload) }); form.hidden = true; editingCoupon = null; await loadCoupons(); showMessage(byId('coupons-message'), 'Coupon saved.'); }
+  catch (error) { showMessage(byId('coupon-form-message'), error.message); }
+  finally { submit.disabled = false; }
+});
+byId('refresh-orders').addEventListener('click', loadOrders);
+byId('order-status').addEventListener('change', renderOrders);
+
 document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => {
   document.querySelectorAll('.tab').forEach((item) => item.classList.toggle('active', item === tab));
   byId('products-view').hidden = tab.dataset.view !== 'products';
   byId('categories-view').hidden = tab.dataset.view !== 'categories';
   byId('prices-view').hidden = tab.dataset.view !== 'prices';
+  byId('orders-view').hidden = tab.dataset.view !== 'orders';
+  byId('coupons-view').hidden = tab.dataset.view !== 'coupons';
   showMessage(byId('global-message'));
+  if (tab.dataset.view === 'orders') loadOrders();
+  if (tab.dataset.view === 'coupons') loadCoupons();
 }));
 byId('add-product').addEventListener('click', () => openProductForm());
 byId('cancel-product').addEventListener('click', () => { byId('product-form').hidden = true; editingProduct = null; });
@@ -343,7 +447,7 @@ async function checkSession() {
     const user = await api('/api/auth/me');
     if (!user || user.role !== 'admin') { setAccessScreen('denied'); return; }
     setAccessScreen('admin');
-    try { await Promise.all([loadCategories(), loadProducts(), loadRules()]); renderRules(); }
+    try { await Promise.all([loadCategories(), loadProducts(), loadRules(), loadOrders(), loadCoupons()]); renderRules(); }
     catch (error) { showMessage(byId('global-message'), error.message); }
   } catch (error) {
     if (error.message === 'Failed to fetch') showMessage(byId('login-message'), 'Cannot reach the API. Make sure the server is running at http://localhost:4000.');
