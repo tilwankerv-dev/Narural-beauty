@@ -6,6 +6,10 @@ let categories = [];
 let editingProduct = null;
 let editingCategory = null;
 let pendingAction = null;
+let rules = [];
+let editingRule = null;
+let pendingRuleDelete = null;
+let selectedRuleProductIds = new Set();
 
 async function api(path, options = {}) {
   const response = await fetch(API + path, {
@@ -141,10 +145,133 @@ async function loadProducts() {
   renderProducts();
 }
 
+const localDateTime = value => {
+  if (!value) return '';
+  const date = new Date(value);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+};
+const isoDateTime = value => value ? new Date(value).toISOString() : null;
+const ruleStatus = rule => {
+  if (!rule.active) return 'Off';
+  const now = Date.now();
+  if (rule.ends_at && new Date(rule.ends_at).getTime() <= now) return 'Expired';
+  if (rule.starts_at && new Date(rule.starts_at).getTime() > now) return 'Scheduled';
+  return 'Active now';
+};
+const dateLabel = value => value ? new Date(value).toLocaleString() : '—';
+
+function renderRuleProducts(selected) {
+  const container = byId('rule-products'); container.replaceChildren();
+  if (selected) selectedRuleProductIds = new Set(selected.map(String));
+  const selectedIds = selectedRuleProductIds;
+  const search = byId('product-search').value.trim().toLocaleLowerCase();
+  products.filter(product => String(product.name).toLocaleLowerCase().includes(search)).forEach(product => {
+    const label = document.createElement('label'); label.className = 'product-check';
+    const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.name = 'productIds'; checkbox.value = product.id; checkbox.checked = selectedIds.has(String(product.id));
+    const name = document.createElement('span'); name.textContent = `${product.name} — ${money.format(Number(product.base_price))}`;
+    label.append(checkbox, name); container.append(label);
+  });
+}
+
+function updateRulePreview() {
+  const form = byId('rule-form');
+  const categoryId = form.elements.categoryId.value;
+  const selectedIds = selectedRuleProductIds;
+  const targets = products.filter(product => selectedIds.has(String(product.id)) || (categoryId && String(product.category_id) === categoryId));
+  const body = byId('rule-preview'); body.replaceChildren();
+  const type = form.elements.type.value; const value = Number(form.elements.value.value);
+  for (const product of targets) {
+    const base = Number(product.base_price);
+    const discount = type === 'percent' ? base * value / 100 : value;
+    const after = Math.max(0, base - discount);
+    const row = document.createElement('tr');
+    for (const text of [product.name, money.format(base), money.format(after)]) { const cell = document.createElement('td'); cell.textContent = text; row.append(cell); }
+    body.append(row);
+  }
+  if (!targets.length) { const row = document.createElement('tr'); const cell = document.createElement('td'); cell.colSpan = 3; cell.textContent = 'Choose a category or products to see the preview.'; row.append(cell); body.append(row); }
+}
+
+function renderRules() {
+  const body = byId('rules-body'); body.replaceChildren();
+  byId('rules-empty').hidden = rules.length > 0;
+  for (const rule of rules) {
+    const row = document.createElement('tr');
+    const linkedProducts = Array.isArray(rule.product_ids) ? rule.product_ids.length : 0;
+    const category = categories.find(item => String(item.id) === String(rule.category_id));
+    const applies = [linkedProducts ? `${linkedProducts} product${linkedProducts === 1 ? '' : 's'}` : '', category?.name || ''].filter(Boolean).join(' and ') || 'No targets';
+    const values = [rule.name, rule.type === 'percent' ? `${Number(rule.value)}% off` : `${money.format(Number(rule.value))} off`, applies, dateLabel(rule.starts_at), dateLabel(rule.ends_at)];
+    values.forEach(text => { const cell = document.createElement('td'); cell.textContent = text; row.append(cell); });
+    const statusCell = document.createElement('td'); const status = document.createElement('span'); status.className = 'status'; status.textContent = ruleStatus(rule); statusCell.append(status); row.append(statusCell);
+    const actions = document.createElement('td'); const buttons = document.createElement('div'); buttons.className = 'row-actions';
+    buttons.append(makeButton('Edit', 'small-button', () => openRuleForm(rule)));
+    const toggle = makeButton(rule.active ? 'Turn off' : 'Turn on', 'small-button', async () => {
+      try { await api(`/api/admin/price-rules/${rule.id}`, { method: 'PATCH', body: JSON.stringify({ active: !rule.active }) }); await loadRules(); }
+      catch (error) { showMessage(byId('rules-message'), error.message); }
+    }); buttons.append(toggle);
+    if (pendingRuleDelete === String(rule.id)) {
+      const confirm = document.createElement('span'); confirm.className = 'rule-confirm'; confirm.textContent = `Delete “${rule.name}”?`;
+      buttons.append(confirm, makeButton('Yes, delete', 'small-button danger', async () => {
+        try { await api(`/api/admin/price-rules/${rule.id}`, { method: 'DELETE' }); pendingRuleDelete = null; await loadRules(); }
+        catch (error) { showMessage(byId('rules-message'), error.message); }
+      }), makeButton('Cancel', 'small-button', () => { pendingRuleDelete = null; renderRules(); }));
+    } else buttons.append(makeButton('Delete', 'small-button danger', () => { pendingRuleDelete = String(rule.id); renderRules(); }));
+    actions.append(buttons); row.append(actions); body.append(row);
+  }
+}
+
+async function loadRules() { rules = await api('/api/admin/price-rules'); renderRules(); }
+
+function openRuleForm(rule = null) {
+  editingRule = rule; const form = byId('rule-form'); form.reset();
+  byId('rule-form-title').textContent = rule ? 'Edit discount' : 'Add discount';
+  while (form.elements.categoryId.options.length > 1) form.elements.categoryId.remove(1);
+  for (const category of categories) { const option = document.createElement('option'); option.value = category.id; option.textContent = category.name; form.elements.categoryId.append(option); }
+  form.elements.name.value = rule?.name ?? '';
+  form.elements.type.value = rule?.type ?? 'percent'; form.elements.value.value = rule?.value ?? '';
+  form.elements.categoryId.value = rule?.category_id == null ? '' : String(rule.category_id);
+  form.elements.startsAt.value = localDateTime(rule?.starts_at); form.elements.endsAt.value = localDateTime(rule?.ends_at);
+  form.elements.active.checked = rule ? Boolean(rule.active) : true;
+  byId('product-search').value = ''; renderRuleProducts(rule?.product_ids ?? []);
+  showMessage(byId('rule-message')); updateRulePreview(); form.hidden = false;
+  form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+byId('add-rule').addEventListener('click', () => openRuleForm());
+byId('cancel-rule').addEventListener('click', () => { byId('rule-form').hidden = true; editingRule = null; });
+byId('product-search').addEventListener('input', () => {
+  renderRuleProducts();
+});
+byId('rule-products').addEventListener('change', event => {
+  const input = event.target.closest('[name="productIds"]'); if (!input) return;
+  if (input.checked) selectedRuleProductIds.add(String(input.value)); else selectedRuleProductIds.delete(String(input.value));
+  updateRulePreview();
+});
+byId('rule-form').addEventListener('input', updateRulePreview);
+byId('rule-form').addEventListener('change', updateRulePreview);
+byId('rule-form').addEventListener('submit', async event => {
+  event.preventDefault(); const form = event.currentTarget;
+  const value = Number(form.elements.value.value); const type = form.elements.type.value;
+  const selectedProducts = [...selectedRuleProductIds].map(Number);
+  const categoryId = form.elements.categoryId.value ? Number(form.elements.categoryId.value) : null;
+  const startRaw = form.elements.startsAt.value; const endRaw = form.elements.endsAt.value;
+  if (!form.elements.name.value.trim()) { showMessage(byId('rule-message'), 'Enter a discount name.'); return; }
+  if (!Number.isFinite(value) || value <= 0 || (type === 'percent' && value > 100) || Math.round(value * 100) !== value * 100) { showMessage(byId('rule-message'), type === 'percent' ? 'Enter a percent from 0.01 to 100, with at most 2 decimals.' : 'Enter a rupee amount above 0, with at most 2 decimals.'); return; }
+  if (!categoryId && !selectedProducts.length) { showMessage(byId('rule-message'), 'Choose at least one product or a category.'); return; }
+  if (startRaw && endRaw && new Date(endRaw) <= new Date(startRaw)) { showMessage(byId('rule-message'), 'The end date and time must be after the start.'); return; }
+  const payload = { name: form.elements.name.value.trim(), type, value, startsAt: isoDateTime(startRaw), endsAt: isoDateTime(endRaw), categoryId, productIds: selectedProducts, active: form.elements.active.checked };
+  const submit = form.querySelector('[type="submit"]'); submit.disabled = true;
+  try {
+    await api(`/api/admin/price-rules${editingRule ? `/${editingRule.id}` : ''}`, { method: editingRule ? 'PUT' : 'POST', body: JSON.stringify(payload) });
+    form.hidden = true; editingRule = null; await loadRules(); showMessage(byId('rules-message'), 'Discount saved.');
+  } catch (error) { showMessage(byId('rule-message'), error.message); }
+  finally { submit.disabled = false; }
+});
+
 document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => {
   document.querySelectorAll('.tab').forEach((item) => item.classList.toggle('active', item === tab));
   byId('products-view').hidden = tab.dataset.view !== 'products';
   byId('categories-view').hidden = tab.dataset.view !== 'categories';
+  byId('prices-view').hidden = tab.dataset.view !== 'prices';
   showMessage(byId('global-message'));
 }));
 byId('add-product').addEventListener('click', () => openProductForm());
@@ -216,7 +343,7 @@ async function checkSession() {
     const user = await api('/api/auth/me');
     if (!user || user.role !== 'admin') { setAccessScreen('denied'); return; }
     setAccessScreen('admin');
-    try { await Promise.all([loadCategories(), loadProducts()]); }
+    try { await Promise.all([loadCategories(), loadProducts(), loadRules()]); renderRules(); }
     catch (error) { showMessage(byId('global-message'), error.message); }
   } catch (error) {
     if (error.message === 'Failed to fetch') showMessage(byId('login-message'), 'Cannot reach the API. Make sure the server is running at http://localhost:4000.');

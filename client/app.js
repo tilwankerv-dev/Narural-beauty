@@ -13,7 +13,7 @@ const grid = document.querySelector('#product-grid');
 const detail = document.querySelector('#product-detail');
 const drawer = document.querySelector('.cart-drawer');
 const overlay = document.querySelector('#overlay');
-const money = value => '₹' + Number(value || 0).toLocaleString('en-IN');
+const money = value => '₹' + Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 
 async function api(path, options = {}) {
   const response = await fetch(API + path, { credentials: 'include', ...options });
@@ -36,6 +36,7 @@ async function loadProducts() {
       ingredients: product.ingredients,
       categoryId: String(product.category_id),
       category: names.get(String(product.category_id)) || '',
+      basePrice: Number(product.base_price),
       price: Number(product.price),
       stock: Number(product.stock),
       onSale: product.on_sale,
@@ -73,7 +74,7 @@ function renderCategoryTabs() {
 function productCard(product) {
   return `<article class="product-card" data-product-slug="${esc(product.slug)}" tabindex="0" aria-label="View ${esc(product.name)}">
     <div class="product-image-wrap"><img class="product-image" src="${esc(product.image)}" alt="${esc(product.name)}" loading="lazy"><span class="badge">${esc(product.tag)}</span><button class="quick-add" data-add="${Number(product.id)}">Add to bag <span>＋</span></button></div>
-    <div class="product-info"><div><div class="product-title">${esc(product.name)}</div><div class="product-category">${esc(product.tone)}</div><div class="product-rating"><span>★</span>${esc(product.rating)}</div></div><div class="product-price">${money(product.price)}</div></div>
+    <div class="product-info"><div><div class="product-title">${esc(product.name)}</div><div class="product-category">${esc(product.tone)}</div><div class="product-rating"><span>★</span>${esc(product.rating)}</div></div><div class="product-price">${product.onSale ? `<del>${money(product.basePrice)}</del> ` : ''}${money(product.price)}</div></div>
   </article>`;
 }
 
@@ -120,7 +121,7 @@ function updateCart() {
   const remaining = Math.max(999 - total, 0);
   document.querySelector('.shipping-message').textContent = remaining ? `You’re ${money(remaining)} away from free shipping` : 'You’ve unlocked free shipping ✳';
   document.querySelector('.progress-track span').style.width = `${Math.min(total / 999 * 100, 100)}%`;
-  document.querySelector('.cart-items').innerHTML = entries.map(({ product, qty }) => `<div class="cart-item"><img src="${esc(product.image)}" alt="${esc(product.name)}"><div><h3>${esc(product.name)}</h3><small>${esc(product.tone)}</small><div class="quantity"><button data-qty="${Number(product.id)}" data-delta="-1" aria-label="Remove one ${esc(product.name)}">−</button><span>${qty}</span><button data-qty="${Number(product.id)}" data-delta="1" aria-label="Add one ${esc(product.name)}">+</button></div></div><span class="cart-item-price">${money(product.price * qty)}</span></div>`).join('');
+  document.querySelector('.cart-items').innerHTML = entries.map(({ product, qty }) => `<div class="cart-item"><img src="${esc(product.image)}" alt="${esc(product.name)}"><div><h3>${esc(product.name)}</h3><small>${esc(product.tone)}</small><div class="quantity"><button data-qty="${Number(product.id)}" data-delta="-1" aria-label="Remove one ${esc(product.name)}">−</button><span>${qty}</span><button data-qty="${Number(product.id)}" data-delta="1" aria-label="Add one ${esc(product.name)}">+</button></div></div><span class="cart-item-price">${product.onSale ? `<del>${money(product.basePrice * qty)}</del> ` : ''}${money(product.price * qty)}</span></div>`).join('');
   document.querySelector('.cart-empty').style.display = count ? 'none' : 'flex';
   document.querySelector('.cart-footer').style.display = count ? 'block' : 'none';
 }
