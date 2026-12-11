@@ -1,21 +1,16 @@
 import { Router } from 'express';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import Razorpay from 'razorpay';
 import { pool } from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { withPrices, round2 } from '../lib/pricing.js';
+import { cancelOrder, OrderCancellationError, razorpay } from '../lib/orders.js';
 
 const router = Router();
 
 // Change these to suit your shop (amounts are in rupees)
 const FLAT_SHIPPING = 60;
 const FREE_SHIPPING_ABOVE = 999;
-
-// Payments are switched on only when both keys are in server/.env
-const razorpay = process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET
-  ? new Razorpay({ key_id: process.env.RAZORPAY_KEY_ID, key_secret: process.env.RAZORPAY_KEY_SECRET })
-  : null;
 
 const COLUMNS = 'id, category_id, name, slug, description, ingredients, base_price, stock, image_url';
 
@@ -187,25 +182,76 @@ router.post('/checkout/verify', requireAuth, async (req, res) => {
     return res.status(400).json({ error: 'Razorpay payment could not be verified' });
   }
 
-  const { rows: [order] } = await pool.query(
-    'SELECT id, status, razorpay_payment_id FROM orders WHERE user_id = $1 AND razorpay_order_id = $2',
-    [req.user.id, orderId]
-  );
-  if (!order) return res.status(404).json({ error: 'Order not found' });
-  if (order.status === 'paid' && order.razorpay_payment_id === paymentId) return res.json({ ok: true, orderId: order.id });
-
-    const client = await pool.connect();
+  const client = await pool.connect();
+  let transactionOpen = false;
   try {
+    transactionOpen = true;
     await client.query('BEGIN');
-    const updated = await client.query(
-      `UPDATE orders SET status = 'paid', razorpay_payment_id = $3
-       WHERE id = $1 AND user_id = $2 AND status = 'pending'`,
-      [order.id, req.user.id, paymentId]
+    const { rows: [order] } = await client.query(
+      'SELECT id, status, razorpay_payment_id, razorpay_refund_id FROM orders WHERE user_id = $1 AND razorpay_order_id = $2 FOR UPDATE',
+      [req.user.id, orderId]
     );
-    if (!updated.rowCount) {
+    if (!order) {
       await client.query('ROLLBACK');
+      transactionOpen = false;
+      return res.status(404).json({ error: 'Order not found' });
+    }
+    if (order.status === 'cancelled') {
+      if (order.razorpay_refund_id) {
+        await client.query('ROLLBACK');
+        transactionOpen = false;
+        return res.json({
+          ok: true,
+          orderId: order.id,
+          cancelled: true,
+          refunded: true,
+          message: 'This order was cancelled, so your payment has been refunded'
+        });
+      }
+      if (!razorpay) {
+        await client.query('ROLLBACK');
+        transactionOpen = false;
+        return res.status(503).json({ error: 'Razorpay is not configured to refund this cancelled order' });
+      }
+      let refund;
+      try {
+        refund = await razorpay.payments.refund(paymentId, { notes: { order_id: String(order.id) } });
+      } catch (error) {
+        const description = error?.error?.description || error?.description || error?.message || 'Unknown Razorpay error';
+        await client.query('ROLLBACK');
+        transactionOpen = false;
+        return res.status(502).json({ error: `Refund failed: ${description}` });
+      }
+      await client.query(
+        `UPDATE orders SET razorpay_payment_id = $2, razorpay_refund_id = $3
+         WHERE id = $1 AND status = 'cancelled' AND razorpay_refund_id IS NULL`,
+        [order.id, paymentId, refund.id]
+      );
+      await client.query('COMMIT');
+      transactionOpen = false;
+      return res.json({
+        ok: true,
+        orderId: order.id,
+        cancelled: true,
+        refunded: true,
+        message: 'This order was cancelled, so your payment has been refunded'
+      });
+    }
+    if (order.status === 'paid' && order.razorpay_payment_id === paymentId) {
+      await client.query('ROLLBACK');
+      transactionOpen = false;
+      return res.json({ ok: true, orderId: order.id });
+    }
+    if (order.status !== 'pending') {
+      await client.query('ROLLBACK');
+      transactionOpen = false;
       return res.status(409).json({ error: 'Order is not awaiting payment' });
     }
+
+    await client.query(
+      `UPDATE orders SET status = 'paid', razorpay_payment_id = $2 WHERE id = $1`,
+      [order.id, paymentId]
+    );
     // Reduce stock once, in the same step that marks the order paid
     await client.query(
       `UPDATE products p SET stock = GREATEST(p.stock - i.qty, 0)
@@ -218,12 +264,35 @@ router.post('/checkout/verify', requireAuth, async (req, res) => {
       [order.id]
     );
     await client.query('COMMIT');
-    res.json({ ok: true, orderId: order.id });
-  } catch (e) {
-    await client.query('ROLLBACK');
-    throw e;
+    transactionOpen = false;
+    return res.json({ ok: true, orderId: order.id });
+  } catch (error) {
+    if (transactionOpen) {
+      try { await client.query('ROLLBACK'); } catch { /* Keep the original error. */ }
+    }
+    throw error;
   } finally {
     client.release();
+  }
+});
+
+router.post('/orders/:id/cancel', requireAuth, async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: 'Invalid order number' });
+  try {
+    const result = await cancelOrder(id, req.user.id);
+    if (result.error === 'not_found') return res.status(404).json({ error: 'Order not found' });
+    if (result.error === 'not_cancellable') {
+      const state = result.status === 'shipped' ? 'already shipped' : result.status === 'delivered' ? 'already delivered' : 'already cancelled';
+      return res.status(400).json({ error: `This order has ${state} and can't be cancelled here` });
+    }
+    if (result.error === 'razorpay_unavailable') {
+      return res.status(503).json({ error: 'Online refunds are not configured; this paid order cannot be cancelled yet' });
+    }
+    return res.json(result);
+  } catch (error) {
+    if (error instanceof OrderCancellationError) return res.status(502).json({ error: `Refund failed: ${error.message}` });
+    throw error;
   }
 });
 

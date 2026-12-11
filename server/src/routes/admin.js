@@ -2,12 +2,9 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { pool } from '../db.js';
 import { requireAuth, requireAdmin } from '../middleware/auth.js';
-import Razorpay from 'razorpay';
+import { cancelOrder, OrderCancellationError } from '../lib/orders.js';
 
 const router = Router();
-const razorpay = process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET
-  ? new Razorpay({ key_id: process.env.RAZORPAY_KEY_ID, key_secret: process.env.RAZORPAY_KEY_SECRET })
-  : null;
 router.use(requireAuth, requireAdmin);   // every route below is admin only
 
 const slugify = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
@@ -275,13 +272,24 @@ router.patch('/orders/:id', async (req, res) => {
   const b = z.object({ status: z.enum(ORDER_STATUSES) }).safeParse(req.body);
   if (id === null || !b.success) return res.status(400).json({ error: 'Invalid request' });
   const nextStatus = b.data.status;
-  const allowed = {
-    pending: ['cancelled'],
-    paid: ['shipped', 'cancelled'],
-    shipped: ['delivered'],
-    delivered: [],
-    cancelled: []
-  };
+  if (nextStatus === 'cancelled') {
+    try {
+      const result = await cancelOrder(id);
+      if (result.error === 'not_found') return res.status(404).json({ error: 'Order not found' });
+      if (result.error === 'not_cancellable') {
+        return res.status(400).json({ error: `An order that is ${result.status} cannot be changed to cancelled` });
+      }
+      if (result.error === 'razorpay_unavailable') {
+        return res.status(503).json({ error: 'Razorpay is not configured; the paid order cannot be refunded' });
+      }
+      return res.json(result);
+    } catch (error) {
+      if (error instanceof OrderCancellationError) return res.status(502).json({ error: `Refund failed: ${error.message}` });
+      throw error;
+    }
+  }
+
+  const allowed = { paid: ['shipped'], shipped: ['delivered'] };
   const client = await pool.connect();
   let transactionOpen = false;
   try {
@@ -302,48 +310,13 @@ router.patch('/orders/:id', async (req, res) => {
       return res.status(400).json({ error: `An order that is ${order.status} cannot be changed to ${nextStatus}` });
     }
 
-    let refunded = false;
-    let refundId = null;
-    if (order.status === 'paid' && nextStatus === 'cancelled') {
-      const { rows: items } = await client.query(
-        'SELECT product_id, qty FROM order_items WHERE order_id = $1',
-        [id]
-      );
-      for (const item of items) {
-        await client.query('UPDATE products SET stock = stock + $2 WHERE id = $1', [item.product_id, item.qty]);
-      }
-      if (order.razorpay_payment_id) {
-        if (!razorpay) {
-          await client.query('ROLLBACK');
-          transactionOpen = false;
-          return res.status(503).json({ error: 'Razorpay is not configured; the paid order cannot be refunded' });
-        }
-        try {
-          const refund = await razorpay.payments.refund(order.razorpay_payment_id, {
-            notes: { order_id: String(id) }
-          });
-          refundId = refund.id;
-          refunded = true;
-        } catch (error) {
-          await client.query('ROLLBACK');
-          transactionOpen = false;
-          const description = error?.error?.description || error?.description || error?.message || 'Unknown Razorpay error';
-          return res.status(502).json({ error: `Refund failed: ${description}` });
-        }
-      }
-    }
-
     await client.query(
-      `UPDATE orders
-       SET status = $2,
-           razorpay_refund_id = COALESCE($3, razorpay_refund_id),
-           cancelled_at = CASE WHEN $2 = 'cancelled' THEN now() ELSE cancelled_at END
-       WHERE id = $1`,
-      [id, nextStatus, refundId]
+      'UPDATE orders SET status = $2 WHERE id = $1',
+      [id, nextStatus]
     );
     await client.query('COMMIT');
     transactionOpen = false;
-    return res.json({ ok: true, refunded });
+    return res.json({ ok: true, refunded: false });
   } catch (error) {
     if (transactionOpen) {
       try { await client.query('ROLLBACK'); } catch { /* Keep the original error. */ }

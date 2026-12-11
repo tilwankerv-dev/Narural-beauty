@@ -201,14 +201,16 @@ async function openCheckout() {
   showMessage(document.querySelector('#checkout-message'), '');
   await refreshQuote(couponCode);
 }
-function showConfirmation(orderId, quote, address, verified) {
+function showConfirmation(orderId, quote, address, verified, serverMessage = '') {
   showCheckoutPanel('confirmation-view');
   document.querySelector('#checkout-overlay').hidden = false;
   document.body.style.overflow = 'hidden';
-  document.querySelector('#confirmation-title').textContent = verified ? 'Thank you, your order is confirmed' : 'We could not confirm your payment yet';
-  document.querySelector('#confirmation-message').textContent = verified
+  document.querySelector('#confirmation-title').textContent = verified
+    ? (serverMessage ? 'This order was cancelled' : 'Thank you, your order is confirmed')
+    : 'We could not confirm your payment yet';
+  document.querySelector('#confirmation-message').textContent = serverMessage || (verified
     ? `Order #${orderId} is confirmed. We’re confirming the payment with the store.`
-    : `We could not verify payment for order #${orderId}. Please contact us with this order number. Your bag is still saved.`;
+    : `We could not verify payment for order #${orderId}. Please contact us with this order number. Your bag is still saved.`);
   const items = document.querySelector('#confirmation-items'); items.replaceChildren();
   for (const line of quote.lines || []) {
     const item = document.createElement('li'); item.textContent = `${line.name} × ${line.qty} — ${money(line.unit_price)} each`; items.append(item);
@@ -281,10 +283,37 @@ function renderOrder(order) {
     row.append(term, value); totals.append(row);
   }
   card.append(totals);
+  if (order.status === 'pending' || order.status === 'paid') {
+    const cancelArea = document.createElement('div'); cancelArea.className = 'order-cancel-area';
+    const cancelButton = document.createElement('button'); cancelButton.type = 'button'; cancelButton.className = 'button button-outline order-cancel-button'; cancelButton.textContent = 'Cancel order';
+    const confirmPanel = document.createElement('div'); confirmPanel.className = 'order-cancel-confirm'; confirmPanel.hidden = true;
+    const prompt = document.createElement('p'); prompt.textContent = 'Cancel this order? Paid orders are refunded in full.';
+    const result = document.createElement('p'); result.className = 'order-cancel-error'; result.setAttribute('aria-live', 'polite');
+    const actions = document.createElement('div'); actions.className = 'order-cancel-actions';
+    const confirmButton = document.createElement('button'); confirmButton.type = 'button'; confirmButton.className = 'button button-dark'; confirmButton.textContent = 'Yes, cancel order';
+    const keepButton = document.createElement('button'); keepButton.type = 'button'; keepButton.className = 'button button-outline'; keepButton.textContent = 'Keep order';
+    cancelButton.addEventListener('click', () => { confirmPanel.hidden = false; result.textContent = ''; });
+    keepButton.addEventListener('click', () => { confirmPanel.hidden = true; result.textContent = ''; });
+    confirmButton.addEventListener('click', async () => {
+      cancelButton.disabled = true; confirmButton.disabled = true; keepButton.disabled = true;
+      result.textContent = 'Cancelling order…';
+      try {
+        const response = await api(`/api/orders/${encodeURIComponent(order.id)}/cancel`, { method: 'POST' });
+        const message = response.refunded
+          ? 'Order cancelled. Your refund will reach your original payment method in a few working days.'
+          : 'Order cancelled.';
+        await openAccount(message);
+      } catch (error) {
+        result.textContent = error.message;
+        cancelButton.disabled = false; confirmButton.disabled = false; keepButton.disabled = false;
+      }
+    });
+    actions.append(confirmButton, keepButton); confirmPanel.append(prompt, result, actions); cancelArea.append(cancelButton, confirmPanel); card.append(cancelArea);
+  }
   return card;
 }
 
-async function openAccount() {
+async function openAccount(successMessage = '') {
   if (!currentUser) { showAuth('login'); return; }
   closeCart();
   showCheckoutPanel('account-view');
@@ -299,7 +328,7 @@ async function openAccount() {
     const orders = await api('/api/orders/mine');
     orders.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
     document.querySelector('#orders-empty').hidden = orders.length > 0;
-    showMessage(document.querySelector('#orders-message'), '');
+    showMessage(document.querySelector('#orders-message'), successMessage);
     for (const order of orders) list.append(renderOrder(order));
   } catch (error) { showMessage(document.querySelector('#orders-message'), error.message); }
 }
@@ -429,7 +458,7 @@ document.querySelector('#checkout-form').addEventListener('submit', async event 
         const verification = await api('/api/checkout/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(paymentResult) });
         if (!verification.ok) throw new Error('The server could not verify this payment.');
         cart.clear(); couponCode = ''; latestQuote = null; updateCart();
-        showConfirmation(response.orderId, quote, address, true);
+        showConfirmation(response.orderId, quote, address, true, verification.cancelled ? verification.message : '');
       } catch {
         showConfirmation(response.orderId, quote, address, false);
       }
