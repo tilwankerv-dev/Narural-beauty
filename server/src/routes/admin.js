@@ -239,4 +239,109 @@ router.delete('/price-rules/:id', async (req, res) => {
   if (!r.rowCount) return res.status(404).json({ error: 'Price rule not found' });
   res.json({ ok: true });
 });
+// ---------- Orders ----------
+const ORDER_STATUSES = ['pending', 'paid', 'shipped', 'delivered', 'cancelled'];
+
+router.get('/orders', async (req, res) => {
+  const status = ORDER_STATUSES.includes(req.query.status) ? req.query.status : null;
+  const { rows } = await pool.query(
+    `SELECT o.id, o.status, o.subtotal, o.discount, o.shipping, o.total, o.coupon_code,
+            o.address, o.razorpay_payment_id, o.created_at, u.name AS customer, u.email,
+            json_agg(json_build_object('name', i.name, 'qty', i.qty, 'unit_price', i.unit_price)) AS items
+     FROM orders o
+     JOIN users u ON u.id = o.user_id
+     JOIN order_items i ON i.order_id = o.id
+     WHERE ($1::text IS NULL OR o.status = $1)
+     GROUP BY o.id, u.name, u.email
+     ORDER BY o.id DESC LIMIT 200`,
+    [status]
+  );
+  res.json(rows.map((o) => ({
+    ...o,
+    subtotal: Number(o.subtotal),
+    discount: Number(o.discount),
+    shipping: Number(o.shipping),
+    total: Number(o.total),
+    items: o.items.map((i) => ({ ...i, unit_price: Number(i.unit_price) }))
+  })));
+});
+
+router.patch('/orders/:id', async (req, res) => {
+  const id = idOf(req);
+  const b = z.object({ status: z.enum(ORDER_STATUSES) }).safeParse(req.body);
+  if (id === null || !b.success) return res.status(400).json({ error: 'Invalid request' });
+  const r = await pool.query('UPDATE orders SET status = $2 WHERE id = $1', [id, b.data.status]);
+  if (!r.rowCount) return res.status(404).json({ error: 'Order not found' });
+  res.json({ ok: true });
+});
+
+// ---------- Coupons ----------
+const couponSchema = z.object({
+  code: z.string().trim().min(3).max(40).regex(/^[A-Za-z0-9_-]+$/, 'Use letters, numbers, - and _ only')
+    .transform((s) => s.toUpperCase()),
+  type: z.enum(['percent', 'fixed']),
+  value: z.number().positive().max(100000),
+  min_order: z.number().min(0).default(0),
+  usage_limit: z.number().int().positive().nullable().optional(),
+  expires_at: z.string().datetime().nullable().optional(),
+  active: z.boolean().default(true)
+}).refine((c) => c.type !== 'percent' || c.value <= 100, { message: 'A percent coupon must be 100 or less' });
+
+const couponArgs = (c) => [c.code, c.type, c.value, c.min_order, c.usage_limit ?? null, c.expires_at ?? null, c.active];
+
+router.get('/coupons', async (req, res) => {
+  const { rows } = await pool.query('SELECT * FROM coupons ORDER BY id DESC');
+  res.json(rows.map((c) => ({ ...c, value: Number(c.value), min_order: Number(c.min_order) })));
+});
+
+router.post('/coupons', async (req, res) => {
+  const b = couponSchema.safeParse(req.body);
+  if (!b.success) return res.status(400).json({ error: b.error.issues[0].message });
+  try {
+    const { rows } = await pool.query(
+      `INSERT INTO coupons (code, type, value, min_order, usage_limit, expires_at, active)
+       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+      couponArgs(b.data)
+    );
+    res.status(201).json(rows[0]);
+  } catch (e) {
+    if (e.code === '23505') return res.status(409).json({ error: 'This coupon code already exists' });
+    throw e;
+  }
+});
+
+router.put('/coupons/:id', async (req, res) => {
+  const id = idOf(req);
+  const b = couponSchema.safeParse(req.body);
+  if (id === null || !b.success) return res.status(400).json({ error: b.success ? 'Invalid coupon' : b.error.issues[0].message });
+  try {
+    const { rows } = await pool.query(
+      `UPDATE coupons SET code=$2, type=$3, value=$4, min_order=$5, usage_limit=$6, expires_at=$7, active=$8
+       WHERE id=$1 RETURNING *`,
+      [id, ...couponArgs(b.data)]
+    );
+    if (!rows[0]) return res.status(404).json({ error: 'Coupon not found' });
+    res.json(rows[0]);
+  } catch (e) {
+    if (e.code === '23505') return res.status(409).json({ error: 'This coupon code already exists' });
+    throw e;
+  }
+});
+
+router.patch('/coupons/:id', async (req, res) => {
+  const id = idOf(req);
+  const b = z.object({ active: z.boolean() }).safeParse(req.body);
+  if (id === null || !b.success) return res.status(400).json({ error: 'Invalid request' });
+  const r = await pool.query('UPDATE coupons SET active = $2 WHERE id = $1', [id, b.data.active]);
+  if (!r.rowCount) return res.status(404).json({ error: 'Coupon not found' });
+  res.json({ ok: true });
+});
+
+router.delete('/coupons/:id', async (req, res) => {
+  const id = idOf(req);
+  if (id === null) return res.status(400).json({ error: 'Invalid coupon' });
+  const r = await pool.query('DELETE FROM coupons WHERE id = $1', [id]);
+  if (!r.rowCount) return res.status(404).json({ error: 'Coupon not found' });
+  res.json({ ok: true });
+});
 export default router;

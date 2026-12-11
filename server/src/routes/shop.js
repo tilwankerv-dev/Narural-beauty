@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import Razorpay from 'razorpay';
 import { pool } from '../db.js';
@@ -160,6 +161,64 @@ router.post('/checkout', requireAuth, async (req, res) => {
       keyId: razorpay ? process.env.RAZORPAY_KEY_ID : null,
       paymentConfigured: !!razorpay
     });
+  } catch (e) {
+    await client.query('ROLLBACK');
+    throw e;
+  } finally {
+    client.release();
+  }
+});
+
+// Confirms Checkout's response using the server-only Razorpay secret.
+router.post('/checkout/verify', requireAuth, async (req, res) => {
+  const b = z.object({
+    razorpay_order_id: z.string().min(1),
+    razorpay_payment_id: z.string().min(1),
+    razorpay_signature: z.string().min(1)
+  }).safeParse(req.body);
+  if (!b.success) return res.status(400).json({ error: 'Missing Razorpay payment details' });
+  if (!process.env.RAZORPAY_KEY_SECRET) return res.status(503).json({ error: 'Online payment is not configured' });
+
+  const { razorpay_order_id: orderId, razorpay_payment_id: paymentId, razorpay_signature: signature } = b.data;
+  const expected = createHmac('sha256', process.env.RAZORPAY_KEY_SECRET).update(`${orderId}|${paymentId}`).digest('hex');
+  const expectedBytes = Buffer.from(expected, 'hex');
+  const suppliedBytes = Buffer.from(signature, 'hex');
+  if (expectedBytes.length !== suppliedBytes.length || !timingSafeEqual(expectedBytes, suppliedBytes)) {
+    return res.status(400).json({ error: 'Razorpay payment could not be verified' });
+  }
+
+  const { rows: [order] } = await pool.query(
+    'SELECT id, status, razorpay_payment_id FROM orders WHERE user_id = $1 AND razorpay_order_id = $2',
+    [req.user.id, orderId]
+  );
+  if (!order) return res.status(404).json({ error: 'Order not found' });
+  if (order.status === 'paid' && order.razorpay_payment_id === paymentId) return res.json({ ok: true, orderId: order.id });
+
+    const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const updated = await client.query(
+      `UPDATE orders SET status = 'paid', razorpay_payment_id = $3
+       WHERE id = $1 AND user_id = $2 AND status = 'pending'`,
+      [order.id, req.user.id, paymentId]
+    );
+    if (!updated.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'Order is not awaiting payment' });
+    }
+    // Reduce stock once, in the same step that marks the order paid
+    await client.query(
+      `UPDATE products p SET stock = GREATEST(p.stock - i.qty, 0)
+       FROM order_items i WHERE i.order_id = $1 AND i.product_id = p.id`,
+      [order.id]
+    );
+    await client.query(
+      `UPDATE coupons SET used_count = used_count + 1
+       WHERE code = (SELECT coupon_code FROM orders WHERE id = $1)`,
+      [order.id]
+    );
+    await client.query('COMMIT');
+    res.json({ ok: true, orderId: order.id });
   } catch (e) {
     await client.query('ROLLBACK');
     throw e;
