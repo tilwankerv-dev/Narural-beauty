@@ -9,6 +9,10 @@ let currentUser = null;
 let activeCategory = 'all';
 let toastTimer;
 const cart = new Map();
+let latestQuote = null;
+let couponCode = '';
+let quoteRequest = 0;
+let continueAfterLogin = false;
 const grid = document.querySelector('#product-grid');
 const detail = document.querySelector('#product-detail');
 const drawer = document.querySelector('.cart-drawer');
@@ -114,16 +118,64 @@ function closeProduct() {
 function updateCart() {
   const entries = [...cart.entries()].map(([id, qty]) => ({ product: products.find(product => Number(product.id) === id), qty })).filter(entry => entry.product);
   const count = entries.reduce((sum, entry) => sum + entry.qty, 0);
-  const total = entries.reduce((sum, entry) => sum + entry.product.price * entry.qty, 0);
   document.querySelector('.cart-count').textContent = count;
   document.querySelector('.drawer-count').textContent = `(${count})`;
-  document.querySelector('.subtotal strong').textContent = money(total);
-  const remaining = Math.max(999 - total, 0);
-  document.querySelector('.shipping-message').textContent = remaining ? `You’re ${money(remaining)} away from free shipping` : 'You’ve unlocked free shipping ✳';
-  document.querySelector('.progress-track span').style.width = `${Math.min(total / 999 * 100, 100)}%`;
-  document.querySelector('.cart-items').innerHTML = entries.map(({ product, qty }) => `<div class="cart-item"><img src="${esc(product.image)}" alt="${esc(product.name)}"><div><h3>${esc(product.name)}</h3><small>${esc(product.tone)}</small><div class="quantity"><button data-qty="${Number(product.id)}" data-delta="-1" aria-label="Remove one ${esc(product.name)}">−</button><span>${qty}</span><button data-qty="${Number(product.id)}" data-delta="1" aria-label="Add one ${esc(product.name)}">+</button></div></div><span class="cart-item-price">${product.onSale ? `<del>${money(product.basePrice * qty)}</del> ` : ''}${money(product.price * qty)}</span></div>`).join('');
+  document.querySelector('.cart-items').innerHTML = entries.map(({ product, qty }) => `<div class="cart-item"><img src="${esc(product.image)}" alt="${esc(product.name)}"><div><h3>${esc(product.name)}</h3><small>${esc(product.tone)}</small><div class="quantity"><button data-qty="${Number(product.id)}" data-delta="-1" aria-label="Remove one ${esc(product.name)}">−</button><span>${qty}</span><button data-qty="${Number(product.id)}" data-delta="1" aria-label="Add one ${esc(product.name)}">+</button></div></div></div>`).join('');
   document.querySelector('.cart-empty').style.display = count ? 'none' : 'flex';
   document.querySelector('.cart-footer').style.display = count ? 'block' : 'none';
+  showMessage(document.querySelector('#cart-message'), '');
+  if (entries.length) refreshQuote(couponCode);
+  else {
+    quoteRequest++; latestQuote = null; couponCode = '';
+    document.querySelector('#cart-subtotal').textContent = money(0);
+    document.querySelector('#cart-discount').textContent = money(0);
+    document.querySelector('#cart-shipping').textContent = '—';
+    document.querySelector('#cart-total').textContent = '—';
+    document.querySelector('.shipping-message').textContent = '';
+  }
+}
+
+function showMessage(element, message = '') { element.textContent = message; }
+function quoteItems() { return [...cart].map(([productId, qty]) => ({ productId, qty })); }
+function paintQuote(quote) {
+  document.querySelector('#cart-subtotal').textContent = money(quote.subtotal);
+  document.querySelector('#cart-discount').textContent = money(quote.discount);
+  document.querySelector('#cart-shipping').textContent = Number(quote.shipping) === 0 ? 'Free' : money(quote.shipping);
+  document.querySelector('#cart-total').textContent = money(quote.total);
+  document.querySelector('.shipping-message').textContent = Number(quote.shipping) === 0 ? 'Shipping: Free' : `Shipping: ${money(quote.shipping)}`;
+  const summary = document.querySelector('#checkout-lines'); summary.replaceChildren();
+  for (const line of quote.lines) {
+    const item = document.createElement('div'); item.className = 'checkout-line';
+    const name = document.createElement('span'); name.textContent = `${line.name} × ${line.qty}`;
+    const price = document.createElement('strong'); price.textContent = `${money(line.unit_price)} each`;
+    item.append(name, price); summary.append(item);
+  }
+  document.querySelector('#checkout-subtotal').textContent = money(quote.subtotal);
+  document.querySelector('#checkout-discount').textContent = money(quote.discount);
+  document.querySelector('#checkout-shipping').textContent = Number(quote.shipping) === 0 ? 'Free' : money(quote.shipping);
+  document.querySelector('#checkout-total').textContent = money(quote.total);
+}
+async function refreshQuote(candidateCoupon = couponCode) {
+  const requestId = ++quoteRequest;
+  const items = quoteItems();
+  if (!items.length) return null;
+  latestQuote = null;
+  showMessage(document.querySelector('#cart-message'), 'Updating bag total…');
+  try {
+    const quote = await api('/api/cart/quote', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items, ...(candidateCoupon ? { coupon: candidateCoupon } : {}) }) });
+    if (requestId !== quoteRequest) return null;
+    latestQuote = quote; couponCode = quote.couponCode || '';
+    document.querySelector('#coupon-code').value = couponCode;
+    showMessage(document.querySelector('#cart-message'), ''); showMessage(document.querySelector('#checkout-message'), '');
+    paintQuote(quote); return quote;
+  } catch (error) {
+    if (requestId !== quoteRequest) return null;
+    latestQuote = null;
+    showMessage(document.querySelector('#cart-message'), error.message);
+    showMessage(document.querySelector('#checkout-message'), error.message);
+    for (const id of ['cart-subtotal', 'cart-discount', 'cart-shipping', 'cart-total', 'checkout-subtotal', 'checkout-discount', 'checkout-shipping', 'checkout-total']) document.querySelector(`#${id}`).textContent = '—';
+    return null;
+  }
 }
 
 function showToast(message) {
@@ -135,7 +187,122 @@ function showToast(message) {
 }
 
 function openCart() { drawer.classList.add('open'); overlay.classList.add('open'); document.body.style.overflow = 'hidden'; }
-function closeCart() { drawer.classList.remove('open'); overlay.classList.remove('open'); document.body.style.overflow = ''; }
+function closeCart() { drawer.classList.remove('open'); overlay.classList.remove('open'); if (document.querySelector('#checkout-overlay').hidden) document.body.style.overflow = ''; }
+function closeCheckout() { document.querySelector('#checkout-overlay').hidden = true; document.body.style.overflow = ''; }
+async function openCheckout() {
+  if (!cart.size) { showMessage(document.querySelector('#cart-message'), 'Your bag is empty. Add something before checkout.'); openCart(); return; }
+  if (!currentUser) { continueAfterLogin = true; showAuth('login'); return; }
+  closeCart();
+  showCheckoutPanel('checkout-view');
+  document.querySelector('#checkout-overlay').hidden = false;
+  document.body.style.overflow = 'hidden';
+  const form = document.querySelector('#checkout-form');
+  if (currentUser?.name && !form.elements.name.value) form.elements.name.value = currentUser.name;
+  showMessage(document.querySelector('#checkout-message'), '');
+  await refreshQuote(couponCode);
+}
+function showConfirmation(orderId, quote, address, verified) {
+  showCheckoutPanel('confirmation-view');
+  document.querySelector('#checkout-overlay').hidden = false;
+  document.body.style.overflow = 'hidden';
+  document.querySelector('#confirmation-title').textContent = verified ? 'Thank you, your order is confirmed' : 'We could not confirm your payment yet';
+  document.querySelector('#confirmation-message').textContent = verified
+    ? `Order #${orderId} is confirmed. We’re confirming the payment with the store.`
+    : `We could not verify payment for order #${orderId}. Please contact us with this order number. Your bag is still saved.`;
+  const items = document.querySelector('#confirmation-items'); items.replaceChildren();
+  for (const line of quote.lines || []) {
+    const item = document.createElement('li'); item.textContent = `${line.name} × ${line.qty} — ${money(line.unit_price)} each`; items.append(item);
+  }
+  for (const [id, amount] of [['confirmation-subtotal', quote.subtotal], ['confirmation-discount', quote.discount], ['confirmation-shipping', quote.shipping], ['confirmation-total', quote.total]]) {
+    document.querySelector(`#${id}`).textContent = id.endsWith('shipping') && Number(amount) === 0 ? 'Free' : money(amount);
+  }
+  const addressLines = [address.name, address.phone, address.line1, address.line2, [address.city, address.state, address.pincode].filter(Boolean).join(', ')].filter(Boolean);
+  document.querySelector('#confirmation-address').textContent = addressLines.join('\n');
+  document.querySelector('#confirmation-orders').hidden = !verified;
+}
+function showCheckoutPanel(panelId) {
+  for (const id of ['checkout-view', 'account-view', 'confirmation-view']) {
+    document.querySelector(`#${id}`).hidden = id !== panelId;
+  }
+  const titleIds = { 'checkout-view': 'checkout-title', 'account-view': 'account-title', 'confirmation-view': 'confirmation-title' };
+  document.querySelector('.checkout-dialog').setAttribute('aria-labelledby', titleIds[panelId]);
+}
+
+function orderStatus(status) {
+  const labels = {
+    pending: 'Awaiting payment',
+    paid: 'Confirmed',
+    shipped: 'Shipped',
+    delivered: 'Delivered',
+    cancelled: 'Cancelled'
+  };
+  const safeStatus = Object.hasOwn(labels, status) ? status : 'pending';
+  return { key: safeStatus, label: labels[safeStatus] };
+}
+
+function renderOrder(order) {
+  const card = document.createElement('article'); card.className = 'order-card';
+  const top = document.createElement('div'); top.className = 'order-card-top';
+  const heading = document.createElement('h3'); heading.textContent = `Order #${order.id}`;
+  const status = orderStatus(order.status);
+  const badge = document.createElement('span'); badge.className = `status-badge status-${status.key}`; badge.textContent = status.label;
+  top.append(heading, badge);
+  const date = document.createElement('p'); date.className = 'order-date';
+  date.textContent = new Date(order.created_at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+  card.append(top, date);
+
+  if (order.status === 'pending') {
+    const note = document.createElement('p'); note.className = 'order-note'; note.textContent = 'Payment was not completed for this order.'; card.append(note);
+  } else if (order.status === 'cancelled') {
+    const note = document.createElement('p'); note.className = 'order-note'; note.textContent = 'This order was cancelled.'; card.append(note);
+  } else {
+    const steps = ['Confirmed', 'Shipped', 'Delivered'];
+    const currentStep = { paid: 0, shipped: 1, delivered: 2 }[order.status];
+    const progress = document.createElement('ol'); progress.className = 'order-progress'; progress.setAttribute('aria-label', 'Order delivery progress');
+    steps.forEach((step, index) => {
+      const item = document.createElement('li');
+      if (index < currentStep) item.classList.add('complete');
+      if (index === currentStep) { item.classList.add('current'); item.setAttribute('aria-current', 'step'); }
+      item.textContent = step; progress.append(item);
+    });
+    card.append(progress);
+  }
+
+  const items = document.createElement('ul'); items.className = 'order-items';
+  for (const line of order.items || []) {
+    const item = document.createElement('li'); item.textContent = `${line.name} × ${line.qty} — ${money(line.unit_price)} each`; items.append(item);
+  }
+  card.append(items);
+  const totals = document.createElement('dl'); totals.className = 'order-totals';
+  for (const [label, amount] of [['Subtotal', order.subtotal], ['Discount', order.discount], ['Shipping', order.shipping], ['Total', order.total]]) {
+    const row = document.createElement('div'); row.className = label === 'Total' ? 'order-total-final' : '';
+    const term = document.createElement('dt'); term.textContent = label;
+    const value = document.createElement('dd'); value.textContent = money(amount);
+    row.append(term, value); totals.append(row);
+  }
+  card.append(totals);
+  return card;
+}
+
+async function openAccount() {
+  if (!currentUser) { showAuth('login'); return; }
+  closeCart();
+  showCheckoutPanel('account-view');
+  document.querySelector('#checkout-overlay').hidden = false;
+  document.body.style.overflow = 'hidden';
+  document.querySelector('#account-name').textContent = currentUser.name || '';
+  document.querySelector('#account-email').textContent = currentUser.email || '';
+  const list = document.querySelector('#orders-list'); list.replaceChildren();
+  document.querySelector('#orders-empty').hidden = true;
+  showMessage(document.querySelector('#orders-message'), 'Loading your orders…');
+  try {
+    const orders = await api('/api/orders/mine');
+    orders.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+    document.querySelector('#orders-empty').hidden = orders.length > 0;
+    showMessage(document.querySelector('#orders-message'), '');
+    for (const order of orders) list.append(renderOrder(order));
+  } catch (error) { showMessage(document.querySelector('#orders-message'), error.message); }
+}
 function setUser(user) {
   currentUser = user;
   const accountButton = document.querySelector('#account-button');
@@ -154,7 +321,7 @@ function showAuth(tab = 'login') {
   document.querySelector('#auth-title').textContent = tab === 'login' ? 'Your account' : 'Create your account';
   document.querySelectorAll('.auth-error').forEach(error => error.textContent = '');
 }
-function hideAuth() { authOverlay.hidden = true; }
+function hideAuth() { authOverlay.hidden = true; continueAfterLogin = false; }
 
 async function submitAuth(event, mode) {
   event.preventDefault();
@@ -168,9 +335,11 @@ async function submitAuth(event, mode) {
   try {
     const user = await api('/api/auth/' + mode, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(values) });
     setUser(user);
+    const shouldContinueToCheckout = continueAfterLogin;
     hideAuth();
     form.reset();
     showToast(mode === 'login' ? 'Welcome back!' : 'Your account is ready. Welcome!');
+    if (shouldContinueToCheckout) openCheckout();
   } catch (error) {
     errorElement.textContent = error.message;
   }
@@ -223,8 +392,53 @@ document.querySelector('.cart-button').addEventListener('click', openCart);
 document.querySelector('.close-drawer').addEventListener('click', closeCart);
 overlay.addEventListener('click', closeCart);
 document.querySelector('.continue-shopping').addEventListener('click', () => { closeCart(); document.querySelector('#shop').scrollIntoView({ behavior: 'smooth' }); });
-document.addEventListener('keydown', event => { if (event.key === 'Escape') { closeCart(); hideAuth(); } });
-document.querySelector('.checkout-button').addEventListener('click', () => showToast('Checkout will be available soon.'));
+document.querySelector('.checkout-button').addEventListener('click', openCheckout);
+document.querySelector('.checkout-empty').addEventListener('click', openCheckout);
+document.querySelector('#checkout-close').addEventListener('click', closeCheckout);
+document.querySelector('#checkout-overlay').addEventListener('click', event => { if (event.target.id === 'checkout-overlay') closeCheckout(); });
+document.addEventListener('keydown', event => { if (event.key === 'Escape') { closeCart(); closeCheckout(); hideAuth(); } });
+document.querySelector('#apply-coupon').addEventListener('click', async () => {
+  const input = document.querySelector('#coupon-code');
+  await refreshQuote(input.value.trim());
+});
+async function loadRazorpay() {
+  if (window.Razorpay) return;
+  await new Promise((resolve, reject) => {
+    const script = document.createElement('script'); script.src = 'https://checkout.razorpay.com/v1/checkout.js'; script.onload = resolve; script.onerror = () => reject(new Error('Could not load the payment window. Please try again.'));
+    document.head.append(script);
+  });
+}
+document.querySelector('#checkout-form').addEventListener('submit', async event => {
+  event.preventDefault(); const form = event.currentTarget;
+  if (!form.reportValidity()) return;
+  const button = form.querySelector('.place-order'); button.disabled = true;
+  try {
+    const quote = await refreshQuote(couponCode);
+    if (!quote) return;
+    const address = { name: form.elements.name.value.trim(), phone: form.elements.phone.value, line1: form.elements.line1.value.trim(), city: form.elements.city.value.trim(), state: form.elements.state.value.trim(), pincode: form.elements.pincode.value };
+    if (form.elements.line2.value.trim()) address.line2 = form.elements.line2.value.trim();
+    const response = await api('/api/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: quoteItems(), ...(couponCode ? { coupon: couponCode } : {}), address }) });
+    if (!response.paymentConfigured) {
+      showMessage(document.querySelector('#checkout-message'), `Order saved (#${response.orderId}). Online payment is not switched on yet.`);
+      return;
+    }
+    if (!response.razorpayOrderId || !response.keyId) throw new Error('The payment order could not be started. Please contact the store.');
+    await loadRazorpay();
+    const payment = new window.Razorpay({ key: response.keyId, order_id: response.razorpayOrderId, name: 'Clary Naturals', description: `Order #${response.orderId}`, prefill: { name: address.name, contact: address.phone }, handler: async paymentResult => {
+      try {
+        const verification = await api('/api/checkout/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(paymentResult) });
+        if (!verification.ok) throw new Error('The server could not verify this payment.');
+        cart.clear(); couponCode = ''; latestQuote = null; updateCart();
+        showConfirmation(response.orderId, quote, address, true);
+      } catch {
+        showConfirmation(response.orderId, quote, address, false);
+      }
+    } });
+    payment.on('payment.failed', result => showMessage(document.querySelector('#checkout-message'), result.error?.description || 'Payment could not be completed. Please try again.'));
+    payment.open();
+  } catch (error) { showMessage(document.querySelector('#checkout-message'), error.message); }
+  finally { button.disabled = false; }
+});
 document.querySelector('#newsletter-form').addEventListener('submit', event => { event.preventDefault(); document.querySelector('.newsletter-message').textContent = 'You’re on the list. Welcome to the ritual ✳'; event.target.reset(); });
 document.querySelector('.menu-toggle').addEventListener('click', () => document.querySelector('.main-nav').classList.toggle('open'));
 document.querySelector('.search-toggle').addEventListener('click', () => {
@@ -235,11 +449,17 @@ document.querySelector('.search-toggle').addEventListener('click', () => {
   grid.innerHTML = matches.length ? matches.map(productCard).join('') : '<p>No products found. Try another search.</p>';
   document.querySelector('#shop').scrollIntoView({ behavior: 'smooth' });
 });
-document.querySelector('#account-button').addEventListener('click', () => currentUser ? showToast(`You’re signed in as ${currentUser.name}.`) : showAuth());
-document.querySelector('#logout-button').addEventListener('click', async () => {
+document.querySelector('#account-button').addEventListener('click', () => currentUser ? openAccount() : showAuth());
+async function logoutUser() {
   try { await api('/api/auth/logout', { method: 'POST' }); setUser(null); showToast('You have signed out.'); }
   catch (error) { showToast(error.message); }
-});
+  closeCheckout();
+}
+document.querySelector('#logout-button').addEventListener('click', logoutUser);
+document.querySelector('#account-logout').addEventListener('click', logoutUser);
+document.querySelector('#confirmation-orders').addEventListener('click', openAccount);
+document.querySelector('#confirmation-shop').addEventListener('click', () => { closeCheckout(); document.querySelector('#shop').scrollIntoView({ behavior: 'smooth' }); });
+document.querySelector('#account-shop-link').addEventListener('click', closeCheckout);
 document.querySelector('#auth-close').addEventListener('click', hideAuth);
 authOverlay.addEventListener('click', event => { if (event.target === authOverlay) hideAuth(); });
 document.querySelectorAll('[data-auth-tab]').forEach(button => button.addEventListener('click', () => showAuth(button.dataset.authTab)));
