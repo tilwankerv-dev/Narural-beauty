@@ -1,4 +1,4 @@
-const API = 'http://localhost:4000';
+const API = window.CLARY_API;
 const form = document.querySelector('#reset-form');
 const message = document.querySelector('#reset-message');
 const token = new URLSearchParams(window.location.search).get('token') || '';

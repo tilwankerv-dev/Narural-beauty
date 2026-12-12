@@ -1,5 +1,6 @@
 import { pool } from '../db.js';
 import { sendMail } from './mail.js';
+import { siteUrl } from './config.js';
 
 const TYPES = ['confirmation', 'reminder', 'shipped', 'cancelled', 'delivered'];
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -34,7 +35,7 @@ export async function sendOrderEmail(orderId, type, extra = {}) {
     if (type === 'confirmation') intro = 'Thank you! We received your payment.';
     if (type === 'reminder') {
       intro = `Your order is waiting for payment. Total: ${money(order.total)}.`;
-      link = `${process.env.CLIENT_ORIGIN}/?pay=${encodeURIComponent(orderId)}`;
+      link = `${siteUrl}/?pay=${encodeURIComponent(orderId)}`;
     }
     if (type === 'shipped') {
       intro = `Your order has shipped. Courier: ${extra.courier || order.courier || ''}. AWB number: ${extra.awb_number || order.awb_number || ''}.`;

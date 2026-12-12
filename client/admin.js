@@ -1,4 +1,4 @@
-﻿const API = 'http://localhost:4000';
+﻿const API = window.CLARY_API;
 const money = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 });
 const byId = (id) => document.getElementById(id);
 let products = [];
@@ -506,7 +506,7 @@ async function checkSession() {
     try { await Promise.all([loadCategories(), loadProducts(), loadRules(), loadOrders(), loadCoupons()]); renderRules(); }
     catch (error) { showMessage(byId('global-message'), error.message); }
   } catch (error) {
-    if (error.message === 'Failed to fetch') showMessage(byId('login-message'), 'Cannot reach the API. Make sure the server is running at http://localhost:4000.');
+    if (error.message === 'Failed to fetch') showMessage(byId('login-message'), `Cannot reach the API at ${API}. Make sure the server is running.`);
     setAccessScreen('login');
   }
 }

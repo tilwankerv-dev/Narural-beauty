@@ -7,6 +7,7 @@ import rateLimit from 'express-rate-limit';
 import { pool } from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { sendMail } from '../lib/mail.js';
+import { siteUrl } from '../lib/config.js';
 
 const router = Router();
 const prod = process.env.NODE_ENV === 'production';
@@ -63,8 +64,7 @@ router.post('/forgot', forgotRateLimit, async (req, res) => {
     const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
     await pool.query('DELETE FROM password_resets WHERE user_id = $1 AND used_at IS NULL', [user.id]);
     await pool.query("INSERT INTO password_resets (user_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '1 hour')", [user.id, tokenHash]);
-    const origin = (process.env.CLIENT_ORIGIN || '').replace(/\/$/, '');
-    const resetLink = `${origin}/reset.html?token=${token}`;
+    const resetLink = `${siteUrl}/reset.html?token=${token}`;
     await sendMail({ to: user.email, subject: 'Reset your Clary Naturals password', text: `Use this link within one hour to reset your password: ${resetLink}` });
   }
   res.json({ ok: true, message });

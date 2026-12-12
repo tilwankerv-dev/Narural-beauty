@@ -8,10 +8,14 @@ import cookieParser from 'cookie-parser';
 import shop from './routes/shop.js';
 import admin from './routes/admin.js';
 import internal from './routes/internal.js';
+import { allowedOrigins } from './lib/config.js';
 const app = express();
 app.set('trust proxy', 1);
 app.use(helmet());
-app.use(cors({ origin: process.env.CLIENT_ORIGIN, credentials: true }));
+app.use(cors({
+  origin: (origin, callback) => callback(null, !origin || allowedOrigins.includes(origin)),
+  credentials: true
+}));
 app.use(express.json());
 app.use(cookieParser());
 app.use('/api', shop);
