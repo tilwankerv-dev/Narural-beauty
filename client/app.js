@@ -13,6 +13,7 @@ let latestQuote = null;
 let couponCode = '';
 let quoteRequest = 0;
 let continueAfterLogin = false;
+let pendingPayOrderId = new URLSearchParams(window.location.search).get('pay');
 const grid = document.querySelector('#product-grid');
 const detail = document.querySelector('#product-detail');
 const drawer = document.querySelector('.cart-drawer');
@@ -255,6 +256,8 @@ function renderOrder(order) {
 
   if (order.status === 'pending') {
     const note = document.createElement('p'); note.className = 'order-note'; note.textContent = 'Payment was not completed for this order.'; card.append(note);
+    const payButton = document.createElement('button'); payButton.type = 'button'; payButton.className = 'button button-dark'; payButton.textContent = 'Pay now';
+    payButton.addEventListener('click', () => payOrder(order.id, payButton)); card.append(payButton);
   } else if (order.status === 'cancelled') {
     const note = document.createElement('p'); note.className = 'order-note'; note.textContent = 'This order was cancelled.'; card.append(note);
   } else {
@@ -330,6 +333,13 @@ async function openAccount(successMessage = '') {
     document.querySelector('#orders-empty').hidden = orders.length > 0;
     showMessage(document.querySelector('#orders-message'), successMessage);
     for (const order of orders) list.append(renderOrder(order));
+    if (pendingPayOrderId) {
+      const id = pendingPayOrderId; pendingPayOrderId = null;
+      const pendingOrder = orders.find(order => String(order.id) === String(id) && order.status === 'pending');
+      history.replaceState(null, '', `${location.pathname}${location.hash}`);
+      if (pendingOrder) await payOrder(pendingOrder.id);
+      else showMessage(document.querySelector('#orders-message'), 'That pending order could not be found in your account.');
+    }
   } catch (error) { showMessage(document.querySelector('#orders-message'), error.message); }
 }
 function setUser(user) {
@@ -345,10 +355,20 @@ const authOverlay = document.querySelector('#auth-overlay');
 function showAuth(tab = 'login') {
   authOverlay.hidden = false;
   document.querySelectorAll('[data-auth-tab]').forEach(button => button.classList.toggle('active', button.dataset.authTab === tab));
+  document.querySelector('.auth-tabs').hidden = false;
   document.querySelector('#login-form').hidden = tab !== 'login';
   document.querySelector('#register-form').hidden = tab !== 'register';
+  document.querySelector('#forgot-form').hidden = true;
   document.querySelector('#auth-title').textContent = tab === 'login' ? 'Your account' : 'Create your account';
   document.querySelectorAll('.auth-error').forEach(error => error.textContent = '');
+}
+function showForgot() {
+  document.querySelector('.auth-tabs').hidden = true;
+  document.querySelector('#login-form').hidden = true;
+  document.querySelector('#register-form').hidden = true;
+  document.querySelector('#forgot-form').hidden = false;
+  document.querySelector('#auth-title').textContent = 'Reset your password';
+  document.querySelector('#forgot-message').textContent = '';
 }
 function hideAuth() { authOverlay.hidden = true; continueAfterLogin = false; }
 
@@ -368,7 +388,8 @@ async function submitAuth(event, mode) {
     hideAuth();
     form.reset();
     showToast(mode === 'login' ? 'Welcome back!' : 'Your account is ready. Welcome!');
-    if (shouldContinueToCheckout) openCheckout();
+    if (pendingPayOrderId) openAccount();
+    else if (shouldContinueToCheckout) openCheckout();
   } catch (error) {
     errorElement.textContent = error.message;
   }
@@ -437,6 +458,30 @@ async function loadRazorpay() {
     document.head.append(script);
   });
 }
+async function payOrder(orderId, button = null) {
+  if (button) button.disabled = true;
+  try {
+    const order = await api(`/api/orders/${encodeURIComponent(orderId)}/pay`, { method: 'POST' });
+    await loadRazorpay();
+    const payment = new window.Razorpay({
+      key: order.keyId, order_id: order.razorpayOrderId, name: 'Clary Naturals',
+      description: `Order #${order.orderId}`,
+      prefill: { name: currentUser?.name || '', email: currentUser?.email || '' },
+      handler: async result => {
+        try {
+          await api('/api/checkout/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ razorpay_order_id: result.razorpay_order_id, razorpay_payment_id: result.razorpay_payment_id, razorpay_signature: result.razorpay_signature }) });
+          await openAccount(`Payment received for order #${order.orderId}.`);
+        } catch (error) { showMessage(document.querySelector('#orders-message'), error.message); }
+      },
+      modal: { ondismiss: () => { if (button) button.disabled = false; } }
+    });
+    payment.on('payment.failed', response => showMessage(document.querySelector('#orders-message'), response.error?.description || 'Payment could not be completed.'));
+    payment.open();
+  } catch (error) {
+    showMessage(document.querySelector('#orders-message'), error.message);
+    if (button) button.disabled = false;
+  }
+}
 document.querySelector('#checkout-form').addEventListener('submit', async event => {
   event.preventDefault(); const form = event.currentTarget;
   if (!form.reportValidity()) return;
@@ -494,10 +539,35 @@ authOverlay.addEventListener('click', event => { if (event.target === authOverla
 document.querySelectorAll('[data-auth-tab]').forEach(button => button.addEventListener('click', () => showAuth(button.dataset.authTab)));
 document.querySelector('#login-form').addEventListener('submit', event => submitAuth(event, 'login'));
 document.querySelector('#register-form').addEventListener('submit', event => submitAuth(event, 'register'));
+document.querySelector('#forgot-link').addEventListener('click', event => { event.preventDefault(); showForgot(); });
+document.querySelector('#forgot-back').addEventListener('click', () => showAuth('login'));
+document.querySelector('#forgot-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = event.currentTarget; const message = document.querySelector('#forgot-message'); message.textContent = '';
+  try {
+    const result = await api('/api/auth/forgot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: form.elements.email.value.trim() }) });
+    message.textContent = result.message || 'If this email has an account, we\'ve sent a reset link.';
+  } catch (error) { message.textContent = error.message; }
+});
+document.querySelector('#customer-password-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = event.currentTarget; const message = document.querySelector('#customer-password-message'); message.textContent = '';
+  const currentPassword = form.elements.currentPassword.value; const newPassword = form.elements.newPassword.value;
+  if (newPassword.length < 8) { message.textContent = 'New password must be at least 8 characters.'; return; }
+  if (newPassword !== form.elements.confirmPassword.value) { message.textContent = 'The new passwords do not match.'; return; }
+  try {
+    await api('/api/auth/change-password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ currentPassword, newPassword }) });
+    form.reset(); message.textContent = 'Your password has been changed.';
+  } catch (error) { message.textContent = error.message; }
+});
 
 async function restoreSession() {
   try { setUser(await api('/api/auth/me')); }
   catch { setUser(null); }
+  if (pendingPayOrderId) {
+    if (currentUser) openAccount();
+    else showAuth('login');
+  }
 }
 loadProducts();
 updateCart();

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { pool } from '../db.js';
 import { requireAuth, requireAdmin } from '../middleware/auth.js';
 import { cancelOrder, OrderCancellationError } from '../lib/orders.js';
+import { sendOrderEmail } from '../lib/notify.js';
 
 const router = Router();
 router.use(requireAuth, requireAdmin);   // every route below is admin only
@@ -247,7 +248,8 @@ router.get('/orders', async (req, res) => {
   const status = ORDER_STATUSES.includes(req.query.status) ? req.query.status : null;
   const { rows } = await pool.query(
     `SELECT o.id, o.status, o.subtotal, o.discount, o.shipping, o.total, o.coupon_code,
-            o.address, o.razorpay_payment_id, o.created_at, u.name AS customer, u.email,
+            o.address, o.razorpay_payment_id, o.created_at, o.courier, o.awb_number, o.tracking_url,
+            o.shipped_at, o.delivered_at, u.name AS customer, u.email,
             json_agg(json_build_object('name', i.name, 'qty', i.qty, 'unit_price', i.unit_price)) AS items
      FROM orders o
      JOIN users u ON u.id = o.user_id
@@ -269,9 +271,17 @@ router.get('/orders', async (req, res) => {
 
 router.patch('/orders/:id', async (req, res) => {
   const id = idOf(req);
-  const b = z.object({ status: z.enum(ORDER_STATUSES) }).safeParse(req.body);
+  const b = z.object({
+    status: z.enum(ORDER_STATUSES),
+    courier: z.string().trim().min(1).max(60).optional(),
+    awb_number: z.string().trim().min(1).max(40).regex(/^[A-Za-z0-9-]+$/).optional(),
+    tracking_url: z.string().url().refine((value) => value.startsWith('https://')).optional()
+  }).safeParse(req.body);
   if (id === null || !b.success) return res.status(400).json({ error: 'Invalid request' });
   const nextStatus = b.data.status;
+  if (nextStatus === 'shipped' && (!b.data.courier || !b.data.awb_number)) {
+    return res.status(400).json({ error: 'Courier and AWB number are required to ship an order' });
+  }
   if (nextStatus === 'cancelled') {
     try {
       const result = await cancelOrder(id);
@@ -310,12 +320,19 @@ router.patch('/orders/:id', async (req, res) => {
       return res.status(400).json({ error: `An order that is ${order.status} cannot be changed to ${nextStatus}` });
     }
 
-    await client.query(
-      'UPDATE orders SET status = $2 WHERE id = $1',
-      [id, nextStatus]
-    );
+    if (nextStatus === 'shipped') {
+      await client.query(
+        `UPDATE orders SET status = $2, courier = $3, awb_number = $4, tracking_url = $5, shipped_at = now() WHERE id = $1`,
+        [id, nextStatus, b.data.courier, b.data.awb_number, b.data.tracking_url || null]
+      );
+    } else {
+      await client.query('UPDATE orders SET status = $2, delivered_at = now() WHERE id = $1', [id, nextStatus]);
+    }
     await client.query('COMMIT');
     transactionOpen = false;
+    void sendOrderEmail(id, nextStatus).catch((error) => {
+      console.error(`[email] Could not queue ${nextStatus} email for order ${id}: ${error?.message || 'unknown error'}`);
+    });
     return res.json({ ok: true, refunded: false });
   } catch (error) {
     if (transactionOpen) {

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="theme-color" content="#f7f5ef" />
+  <title>Reset password | Clary Naturals</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="reset-page">
+  <main class="reset-card">
+    <p class="eyebrow">CLARY NATURALS</p>
+    <h1>Choose a new password</h1>
+    <form id="reset-form" class="auth-form">
+      <label>New password<input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
+      <label>Confirm new password<input name="confirmPassword" type="password" minlength="8" autocomplete="new-password" required></label>
+      <p id="reset-message" class="auth-error" aria-live="polite"></p>
+      <button class="button button-dark" type="submit">Save new password</button>
+    </form>
+    <div id="reset-success" hidden><p>Your password has been reset. You can now sign in.</p><p><a href="index.html#shop">Go to the shop</a></p><p><a href="admin.html">Go to admin sign in</a></p></div>
+  </main>
+  <script src="reset.js"></script>
+</body>
+</html>

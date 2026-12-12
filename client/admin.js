@@ -1,4 +1,4 @@
-const API = 'http://localhost:4000';
+﻿const API = 'http://localhost:4000';
 const money = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 });
 const byId = (id) => document.getElementById(id);
 let products = [];
@@ -62,7 +62,7 @@ function renderProducts() {
     if (Number(product.stock) <= 5) {
       const low = document.createElement('span'); low.className = 'low-stock'; low.textContent = Number(product.stock) === 0 ? 'Out of stock' : 'Low stock (5 or fewer)'; name.append(low);
     }
-    const category = document.createElement('td'); category.textContent = product.category ?? '—';
+    const category = document.createElement('td'); category.textContent = product.category ?? 'â€”';
     const price = document.createElement('td'); price.textContent = money.format(Number(product.base_price));
     const stock = document.createElement('td'); stock.textContent = String(product.stock ?? 0);
     const statusCell = document.createElement('td');
@@ -101,7 +101,7 @@ function renderCategories() {
     actions.append(makeButton('Delete', 'small-button danger', () => askConfirm('category', category)));
     row.append(name, actions);
     if (pendingAction?.type === 'category' && String(pendingAction.item.id) === String(category.id)) {
-      const message = document.createElement('span'); message.className = 'category-confirm'; message.textContent = `Delete “${category.name}”? Products or price rules may prevent this.`;
+      const message = document.createElement('span'); message.className = 'category-confirm'; message.textContent = `Delete â€œ${category.name}â€? Products or price rules may prevent this.`;
       row.append(message, makeButton('Yes, delete', 'small-button danger', deleteConfirmed), makeButton('Cancel', 'small-button', cancelConfirm));
     }
     list.append(row);
@@ -162,7 +162,7 @@ const ruleStatus = rule => {
   if (rule.starts_at && new Date(rule.starts_at).getTime() > now) return 'Scheduled';
   return 'Active now';
 };
-const dateLabel = value => value ? new Date(value).toLocaleString() : '—';
+const dateLabel = value => value ? new Date(value).toLocaleString() : 'â€”';
 
 function renderRuleProducts(selected) {
   const container = byId('rule-products'); container.replaceChildren();
@@ -172,7 +172,7 @@ function renderRuleProducts(selected) {
   products.filter(product => String(product.name).toLocaleLowerCase().includes(search)).forEach(product => {
     const label = document.createElement('label'); label.className = 'product-check';
     const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.name = 'productIds'; checkbox.value = product.id; checkbox.checked = selectedIds.has(String(product.id));
-    const name = document.createElement('span'); name.textContent = `${product.name} — ${money.format(Number(product.base_price))}`;
+    const name = document.createElement('span'); name.textContent = `${product.name} â€” ${money.format(Number(product.base_price))}`;
     label.append(checkbox, name); container.append(label);
   });
 }
@@ -213,7 +213,7 @@ function renderRules() {
       catch (error) { showMessage(byId('rules-message'), error.message); }
     }); buttons.append(toggle);
     if (pendingRuleDelete === String(rule.id)) {
-      const confirm = document.createElement('span'); confirm.className = 'rule-confirm'; confirm.textContent = `Delete “${rule.name}”?`;
+      const confirm = document.createElement('span'); confirm.className = 'rule-confirm'; confirm.textContent = `Delete â€œ${rule.name}â€?`;
       buttons.append(confirm, makeButton('Yes, delete', 'small-button danger', async () => {
         try { await api(`/api/admin/price-rules/${rule.id}`, { method: 'DELETE' }); pendingRuleDelete = null; await loadRules(); }
         catch (error) { showMessage(byId('rules-message'), error.message); }
@@ -273,36 +273,55 @@ byId('rule-form').addEventListener('submit', async event => {
 
 const utcDateTime = value => value ? new Date(value).toISOString() : null;
 
+let selectedOrderStatus = '';
+async function updateOrder(orderId, payload, message) {
+  try { await api(`/api/admin/orders/${orderId}`, { method: 'PATCH', body: JSON.stringify(payload) }); await loadOrders(); showMessage(byId('orders-message'), message); }
+  catch (error) { showMessage(byId('orders-message'), error.message); }
+}
 function renderOrders() {
   const body = byId('orders-body'); body.replaceChildren();
-  const selectedStatus = byId('order-status').value;
-  const visible = orders.filter(order => !selectedStatus || order.status === selectedStatus);
+  const visible = orders.filter(order => !selectedOrderStatus || order.status === selectedOrderStatus);
   byId('orders-empty').hidden = visible.length > 0;
   for (const order of visible) {
     const row = document.createElement('tr');
-    const orderCell = document.createElement('td'); orderCell.textContent = `#${order.id}`;
-    const dateCell = document.createElement('td'); dateCell.textContent = new Date(order.created_at).toLocaleString();
-    const customerCell = document.createElement('td'); customerCell.textContent = `${order.customer || 'Customer'}${order.email ? ` (${order.email})` : ''}`;
-    const itemsCell = document.createElement('td');
-    const itemList = document.createElement('ul'); itemList.className = 'admin-order-items';
-    for (const item of order.items || []) { const li = document.createElement('li'); li.textContent = `${item.name} × ${item.qty} at ${money.format(Number(item.unit_price))} each`; itemList.append(li); }
-    itemsCell.append(itemList);
-    const totalCell = document.createElement('td'); totalCell.textContent = money.format(Number(order.total));
-    const statusCell = document.createElement('td'); const badge = document.createElement('span'); badge.className = 'status'; badge.textContent = order.status; statusCell.append(badge);
-    const actionCell = document.createElement('td'); const select = document.createElement('select'); select.className = 'order-status-select'; select.setAttribute('aria-label', `Update order ${order.id} status`);
-    for (const value of ['pending', 'paid', 'shipped', 'delivered', 'cancelled']) { const option = document.createElement('option'); option.value = value; option.textContent = value; select.append(option); }
-    select.value = order.status;
-    select.addEventListener('change', async () => {
-      select.disabled = true;
-      try { await api(`/api/admin/orders/${order.id}`, { method: 'PATCH', body: JSON.stringify({ status: select.value }) }); await loadOrders(); showMessage(byId('orders-message'), 'Order status updated.'); }
-      catch (error) { showMessage(byId('orders-message'), error.message); select.value = order.status; }
-      finally { select.disabled = false; }
-    });
-    actionCell.append(select); row.append(orderCell, dateCell, customerCell, itemsCell, totalCell, statusCell, actionCell); body.append(row);
+    for (const value of [`#${order.id}`, new Date(order.created_at).toLocaleString('en-IN'), `${order.customer || 'Customer'}${order.email ? ` (${order.email})` : ''}`]) { const cell = document.createElement('td'); cell.textContent = value; row.append(cell); }
+    const itemsCell = document.createElement('td'); const items = document.createElement('ul'); items.className = 'admin-order-items';
+    for (const item of order.items || []) { const li = document.createElement('li'); li.textContent = `${item.name} × ${item.qty} at ${money.format(Number(item.unit_price))} each`; items.append(li); }
+    itemsCell.append(items); row.append(itemsCell);
+    const total = document.createElement('td'); total.textContent = money.format(Number(order.total)); row.append(total);
+    const statusCell = document.createElement('td'); const badge = document.createElement('span'); badge.className = 'status'; badge.textContent = order.status; statusCell.append(badge); row.append(statusCell);
+    const actions = document.createElement('td'); const details = document.createElement('details'); details.className = 'order-detail';
+    const summary = document.createElement('summary'); summary.textContent = 'Order details'; details.append(summary);
+    const address = typeof order.address === 'string' ? JSON.parse(order.address) : (order.address || {});
+    const addressLine = document.createElement('p'); addressLine.textContent = `Delivery address: ${[address.name, address.phone, address.line1, address.line2, address.city, address.state, address.pincode].filter(Boolean).join(', ') || 'Not available'}`; details.append(addressLine);
+    if (order.status === 'paid') {
+      const form = document.createElement('form'); form.className = 'ship-form';
+      const field = (labelText, name, type = 'text') => { const label = document.createElement('label'); label.textContent = labelText; const input = document.createElement('input'); input.name = name; input.type = type; label.append(input); return { label, input }; };
+      const courier = field('Courier', 'courier'); courier.input.maxLength = 60; courier.input.required = true;
+      const awb = field('AWB number', 'awb_number'); awb.input.maxLength = 40; awb.input.pattern = '[A-Za-z0-9-]+'; awb.input.required = true;
+      const tracking = field('Tracking link (optional)', 'tracking_url', 'url'); tracking.input.placeholder = 'https://';
+      const submit = document.createElement('button'); submit.type = 'submit'; submit.className = 'small-button'; submit.textContent = 'Mark shipped';
+      form.append(courier.label, awb.label, tracking.label, submit);
+      form.addEventListener('submit', event => { event.preventDefault(); tracking.input.setCustomValidity(''); if (tracking.input.value && !tracking.input.value.startsWith('https://')) { tracking.input.setCustomValidity('Use an HTTPS link.'); tracking.input.reportValidity(); return; } updateOrder(order.id, { status: 'shipped', courier: courier.input.value.trim(), awb_number: awb.input.value.trim(), ...(tracking.input.value ? { tracking_url: tracking.input.value } : {}) }, 'Order marked as shipped.'); });
+      details.append(form);
+    }
+    if (order.status === 'shipped') details.append(makeButton('Mark delivered', 'small-button', () => updateOrder(order.id, { status: 'delivered' }, 'Order marked as delivered.')));
+    if (['pending', 'paid'].includes(order.status)) {
+      const confirm = document.createElement('div'); confirm.className = 'order-confirm'; confirm.hidden = true;
+      const cancel = makeButton('Cancel order', 'small-button danger', () => { confirm.hidden = false; });
+      const prompt = document.createElement('span'); prompt.textContent = 'Cancel this order?';
+      confirm.append(prompt, makeButton('Yes, cancel', 'small-button danger', () => updateOrder(order.id, { status: 'cancelled' }, 'Order cancelled.')), makeButton('Keep order', 'small-button', () => { confirm.hidden = true; }));
+      details.append(cancel, confirm);
+    }
+    if (order.courier || order.awb_number || order.tracking_url) {
+      const shipping = document.createElement('p'); shipping.textContent = `Courier: ${order.courier || '—'} · AWB: ${order.awb_number || '—'}`;
+      if (order.tracking_url?.startsWith('https://')) { const link = document.createElement('a'); link.href = order.tracking_url; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = 'Track shipment'; shipping.append(' · ', link); }
+      details.append(shipping);
+    }
+    actions.append(details); row.append(actions); body.append(row);
   }
-}
-async function loadOrders() {
-  showMessage(byId('orders-message'), 'Loading orders…');
+}async function loadOrders() {
+  showMessage(byId('orders-message'), 'Loading ordersâ€¦');
   try { orders = await api('/api/admin/orders'); renderOrders(); showMessage(byId('orders-message')); }
   catch (error) { orders = []; renderOrders(); showMessage(byId('orders-message'), error.message); }
 }
@@ -365,7 +384,11 @@ byId('coupon-form').addEventListener('submit', async event => {
   finally { submit.disabled = false; }
 });
 byId('refresh-orders').addEventListener('click', loadOrders);
-byId('order-status').addEventListener('change', renderOrders);
+document.querySelectorAll('.order-filter').forEach(button => button.addEventListener('click', () => {
+  selectedOrderStatus = button.dataset.status;
+  document.querySelectorAll('.order-filter').forEach(tab => tab.classList.toggle('active', tab === button));
+  renderOrders();
+}));
 
 document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => {
   document.querySelectorAll('.tab').forEach((item) => item.classList.toggle('active', item === tab));
@@ -430,6 +453,39 @@ byId('login-form').addEventListener('submit', async (event) => {
     await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ email: form.elements.email.value, password: form.elements.password.value }) });
     form.reset(); await checkSession();
   } catch (error) { showMessage(byId('login-message'), error.message); }
+});
+byId('admin-forgot-link').addEventListener('click', (event) => {
+  event.preventDefault();
+  byId('login-form').hidden = true;
+  byId('admin-forgot-form').hidden = false;
+  showMessage(byId('admin-forgot-message'));
+});
+byId('admin-forgot-back').addEventListener('click', () => {
+  byId('admin-forgot-form').hidden = true;
+  byId('login-form').hidden = false;
+});
+byId('admin-forgot-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  showMessage(byId('admin-forgot-message'));
+  try {
+    const result = await api('/api/auth/forgot', { method: 'POST', body: JSON.stringify({ email: form.elements.email.value.trim() }) });
+    showMessage(byId('admin-forgot-message'), result.message || "If this email has an account, we've sent a reset link.");
+  } catch (error) { showMessage(byId('admin-forgot-message'), error.message); }
+});
+byId('admin-password-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const currentPassword = form.elements.currentPassword.value;
+  const newPassword = form.elements.newPassword.value;
+  showMessage(byId('admin-password-message'));
+  if (newPassword.length < 8) { showMessage(byId('admin-password-message'), 'New password must be at least 8 characters.'); return; }
+  if (newPassword !== form.elements.confirmPassword.value) { showMessage(byId('admin-password-message'), 'The new passwords do not match.'); return; }
+  try {
+    await api('/api/auth/change-password', { method: 'POST', body: JSON.stringify({ currentPassword, newPassword }) });
+    form.reset();
+    showMessage(byId('admin-password-message'), 'Your password has been changed.');
+  } catch (error) { showMessage(byId('admin-password-message'), error.message); }
 });
 byId('logout').addEventListener('click', async () => {
   try { await api('/api/auth/logout', { method: 'POST' }); }

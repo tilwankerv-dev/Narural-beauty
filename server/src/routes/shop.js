@@ -5,6 +5,7 @@ import { pool } from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { withPrices, round2 } from '../lib/pricing.js';
 import { cancelOrder, OrderCancellationError, razorpay } from '../lib/orders.js';
+import { sendOrderEmail } from '../lib/notify.js';
 
 const router = Router();
 
@@ -265,6 +266,9 @@ router.post('/checkout/verify', requireAuth, async (req, res) => {
     );
     await client.query('COMMIT');
     transactionOpen = false;
+    void sendOrderEmail(order.id, 'confirmation').catch((error) => {
+      console.error(`[email] Could not queue confirmation email for order ${order.id}: ${error?.message || 'unknown error'}`);
+    });
     return res.json({ ok: true, orderId: order.id });
   } catch (error) {
     if (transactionOpen) {
@@ -274,6 +278,23 @@ router.post('/checkout/verify', requireAuth, async (req, res) => {
   } finally {
     client.release();
   }
+});
+
+router.post('/orders/:id/pay', requireAuth, async (req, res) => {
+  if (!razorpay) return res.status(503).json({ error: 'Online payment is not configured' });
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: 'Invalid order number' });
+  const { rows: [order] } = await pool.query(
+    `SELECT o.id, o.status, o.total, o.razorpay_order_id,
+            bool_and(p.active AND p.stock >= i.qty) AS stock_ok
+     FROM orders o JOIN order_items i ON i.order_id = o.id JOIN products p ON p.id = i.product_id
+     WHERE o.id = $1 AND o.user_id = $2 GROUP BY o.id`,
+    [id, req.user.id]
+  );
+  if (!order) return res.status(404).json({ error: 'Order not found' });
+  if (order.status !== 'pending' || !order.razorpay_order_id) return res.status(400).json({ error: 'This order is not awaiting payment' });
+  if (!order.stock_ok) return res.status(409).json({ error: 'An item in this order is no longer available' });
+  res.json({ orderId: order.id, total: Number(order.total), razorpayOrderId: order.razorpay_order_id, keyId: process.env.RAZORPAY_KEY_ID });
 });
 
 router.post('/orders/:id/cancel', requireAuth, async (req, res) => {

@@ -1,5 +1,6 @@
 import Razorpay from 'razorpay';
 import { pool } from '../db.js';
+import { sendOrderEmail } from './notify.js';
 
 export const razorpay = process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET
   ? new Razorpay({ key_id: process.env.RAZORPAY_KEY_ID, key_secret: process.env.RAZORPAY_KEY_SECRET })
@@ -75,6 +76,9 @@ export async function cancelOrder(orderId, ownerId = null) {
     );
     await client.query('COMMIT');
     transactionOpen = false;
+    void sendOrderEmail(orderId, 'cancelled', { refunded }).catch((error) => {
+      console.error(`[email] Could not queue cancellation email for order ${orderId}: ${error?.message || 'unknown error'}`);
+    });
     return { ok: true, refunded };
   } catch (error) {
     if (transactionOpen) {
